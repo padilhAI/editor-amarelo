@@ -1,0 +1,1512 @@
+#!/usr/bin/python3
+# -*- coding: utf-8 -*-
+"""Editor Amarelo — ferramenta do agente que edita reels no estilo amarelo (02/12/2026).
+
+  amarelo.py iniciar <video> [...] [--perfil cliente] [-p PROJETO]  cria o projeto: áudio, transcrição, texto
+  amarelo.py palavras -p P INICIO FIM [--fonte ID]                  palavras da fonte com tempo (para escolher trechos)
+  amarelo.py cortar -p P                                            cortes.json -> picks.json; mostra as falas no tempo do corte
+  amarelo.py base -p P [key ...]                                    base 9:16 no Pad Cut + quadros (pode rodar em segundo plano)
+  amarelo.py falas -p P [key ...] [--palavras]                      falas do corte, no tempo do corte
+  amarelo.py previa -p P [key ...]                                  edicao.json -> planos; confere os textos; folha de prévia
+  amarelo.py finalizar -p P [key ...]                               render + checagem quadro a quadro + conferência do arquivo
+  amarelo.py estado -p P                                            situação do projeto
+  amarelo.py limpar -p P [--tudo]                                   apaga o cache de quadros (--tudo: bases e áudios também)
+
+Formatos de cortes.json e edicao.json, regras e fluxo: LEIA-ME.md nesta pasta.
+Roda no Python do sistema (3.9); só a base usa o Python do Pad Cut AI.
+"""
+import argparse
+import datetime
+import glob
+import hashlib
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import unicodedata
+import urllib.error
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from fractions import Fraction
+from pathlib import Path
+
+TK = Path(__file__).resolve().parent
+IA = Path('/Users/voce/Documents/IA')
+ENV_LOCAL = IA / '.env.local'
+PADCUT = IA / 'projetos/pad-cut-ai'
+PADCUT_PY = PADCUT / '.venv/bin/python'
+MOTORES = ['/Volumes/SSD/projeto/05-estilos/motor']
+SFX_DIRS = ['/Volumes/SSD/sons', '/Volumes/SSD2/sons']
+CHROMES = str(IA / 'ferramentas/video/chrome-render/browsers/chrome-headless-shell/*/chrome-headless-shell-mac-arm64/chrome-headless-shell')
+CONSUMO = IA / 'consumo-api'
+WORKERS = int(os.environ.get('WORKERS', '5'))          # Chromes em paralelo no render
+SILENCIO_PADRAO = 0.8                                   # pausa entre palavras maior que isto é encurtada (s)
+DEEPGRAM_USD_MIN = 0.0043                               # tabela nova-3 pré-gravado, deepgram.com/pricing, consultada em 02/12/2026
+PAUSA_PRETA = 0.75
+LUFS_ALVO = -14     # volume final; o motor mede e corrige (plano "lufs")
+
+
+# ---------------------------------------------------------------- utilidades
+def die(msg):
+    print('ERRO: ' + msg)
+    sys.exit(1)
+
+
+def jload(p):
+    return json.loads(Path(p).read_text(encoding='utf-8'))
+
+
+def jsave(p, o):
+    Path(p).write_text(json.dumps(o, ensure_ascii=False, indent=1), encoding='utf-8')
+
+
+def run(args, check=True, **k):
+    r = subprocess.run([str(x) for x in args], capture_output=True, text=True, encoding='utf-8', errors='replace', **k)
+    if check and r.returncode != 0:
+        die('comando falhou: ' + ' '.join(str(x) for x in args[:6]) + ' …\n' + (r.stderr or r.stdout)[-1500:])
+    return r
+
+
+def slug(s):
+    s = unicodedata.normalize('NFD', str(s).lower()).encode('ascii', 'ignore').decode()
+    return re.sub(r'[^a-z0-9]+', '-', s).strip('-') or 'video'
+
+
+def nrm(s):
+    """Comparação de palavras na fonte (igual ao montar_picks original)."""
+    return re.sub(r'[^a-z0-9]', '', unicodedata.normalize('NFD', str(s).lower()).encode('ascii', 'ignore').decode())
+
+
+def nrm_motor(s):
+    """Mesma normalização do motor (render.mjs): minúsculas, sem acento, só a-z 0-9 $."""
+    x = ''.join(c for c in unicodedata.normalize('NFD', str(s).lower()) if not ('\u0300' <= c <= '\u036f'))
+    return re.sub(r'[^a-z0-9$]', '', x)
+
+
+SYN = {'pra': 'para', 'pro': 'para'}
+
+
+def mmss(t):
+    return '%02d:%02d' % (int(t) // 60, int(t) % 60)
+
+
+def jpgs(d):
+    """Quadros de uma pasta, sem os arquivos ._ que o macOS cria em disco exFAT."""
+    d = Path(d)
+    return sorted(f for f in os.listdir(d) if f.endswith('.jpg') and not f.startswith('.')) if d.is_dir() else []
+
+
+def sem_appledouble(d):
+    for f in glob.glob(str(Path(d) / '._*')):
+        try:
+            os.unlink(f)
+        except OSError:
+            pass
+
+
+def tamanho(p):
+    p = Path(p)
+    if p.is_file():
+        return p.stat().st_size
+    return sum(f.stat().st_size for f in p.rglob('*') if f.is_file()) if p.is_dir() else 0
+
+
+def motor():
+    for m in [os.environ.get('MOTOR_AMARELO')] + MOTORES:
+        if m and Path(m, 'render.mjs').is_file():
+            return Path(m)
+    die('motor do estilo amarelo não encontrado. O SSD está conectado? (' + MOTORES[0] + ')')
+
+
+def sfx_dir():
+    for d in SFX_DIRS:
+        if Path(d, '450 cinematic sound effects').is_dir():
+            return d
+    print('AVISO: biblioteca de SFX não encontrada; o vídeo sai sem efeitos sonoros.')
+    return None
+
+
+def chrome():
+    c = sorted(glob.glob(CHROMES))
+    if not c:
+        die('chrome-headless-shell não encontrado em ' + CHROMES)
+    return c[-1]
+
+
+def node():
+    return shutil.which('node') or '/usr/local/bin/node'
+
+
+class Proj:
+    def __init__(self, caminho):
+        if not caminho:
+            die('faltou -p <pasta do projeto>')
+        self.P = Path(caminho).expanduser().resolve()
+        self.T = self.P / '_trabalho'
+        if not (self.T / 'projeto.json').is_file():
+            die('não é um projeto do Editor Amarelo (sem _trabalho/projeto.json): %s' % self.P)
+        self.pj = jload(self.T / 'projeto.json')
+        self.perfil = jload(TK / 'perfis' / (self.pj.get('perfil', 'padrao') + '.json'))
+        self._w = {}
+        self._picks = None
+
+    def salvar(self):
+        jsave(self.T / 'projeto.json', self.pj)
+
+    def fonte_id(self, fid=None):
+        ids = list(self.pj['fontes'])
+        if fid:
+            if fid not in ids:
+                die('fonte "%s" não existe; fontes do projeto: %s' % (fid, ', '.join(ids)))
+            return fid
+        if len(ids) != 1:
+            die('o projeto tem mais de uma fonte; diga qual ("fonte" no corte ou --fonte): ' + ', '.join(ids))
+        return ids[0]
+
+    def palavras(self, fid):
+        if fid not in self._w:
+            d = jload(self.T / ('transcricao-%s.json' % fid))
+            self._w[fid] = d['results']['channels'][0]['alternatives'][0]['words']
+        return self._w[fid]
+
+    def picks(self):
+        if self._picks is None:
+            f = self.T / 'picks.json'
+            if not f.is_file():
+                die('ainda não há picks.json; escreva _trabalho/cortes.json e rode: amarelo.py cortar -p ...')
+            self._picks = jload(f)
+        return self._picks
+
+    def pick(self, key):
+        for p in self.picks():
+            if p['key'] == key:
+                return p
+        die('corte "%s" não existe; cortes: %s' % (key, ', '.join(p['key'] for p in self.picks())))
+
+    def keys(self, pedidas):
+        todas = [p['key'] for p in self.picks()]
+        for k in pedidas or []:
+            if k not in todas:
+                die('corte "%s" não existe; cortes: %s' % (k, ', '.join(todas)))
+        return list(pedidas) if pedidas else todas
+
+    def lut(self):
+        if self.pj.get('semLut'):
+            return None
+        l = self.pj.get('lut') or self.perfil.get('lut')
+        if not l:
+            return None
+        f = Path(l['file'])
+        if not f.is_absolute():
+            f = TK / f
+        if not f.is_file():
+            die('LUT não encontrado: %s' % f)
+        return {'file': str(f), 'opacidade': float(l.get('opacidade', 1))}
+
+
+# ---------------------------------------------------------------- iniciar
+def probe(v):
+    info = json.loads(run(['ffprobe', '-v', 'error', '-show_streams', '-show_format', '-of', 'json', v]).stdout)
+    vs = next((s for s in info['streams'] if s['codec_type'] == 'video' and s.get('disposition', {}).get('attached_pic') != 1), None)
+    au = [s for s in info['streams'] if s['codec_type'] == 'audio']
+    if not vs:
+        die('o arquivo não tem imagem de vídeo: %s' % v)
+    if not au:
+        die('o vídeo não tem áudio: %s' % v)
+    rot = 0
+    for side in vs.get('side_data_list', []):
+        if 'rotation' in side:
+            rot = int(side['rotation'])
+    rot = rot or int(vs.get('tags', {}).get('rotate', 0))
+    w, h = int(vs['width']), int(vs['height'])
+    if abs(rot) % 180 == 90:
+        w, h = h, w
+    fps = 30.0
+    for k in ('avg_frame_rate', 'r_frame_rate'):
+        try:
+            val = float(Fraction(vs.get(k, '0/1')))
+            if 1 < val < 241:
+                fps = val
+                break
+        except (ZeroDivisionError, ValueError):
+            continue
+    dur = float(info['format'].get('duration') or vs.get('duration') or 0)
+    if dur <= 0:
+        die('não consegui ler a duração do vídeo: %s' % v)
+    return {'width': w, 'height': h, 'fps': fps, 'duration': dur}, int(au[0].get('channels', 2))
+
+
+def rms_canais(v, dur, canais):
+    """Volume (RMS, dB) de cada canal num trecho do meio. A câmera da sala de gravação grava a lapela só no canal esquerdo."""
+    if canais < 2:
+        return None
+    t = min(180.0, dur)
+    ss = max(0.0, min(dur * 0.2, dur - t))
+    r = run(['ffmpeg', '-nostdin', '-hide_banner', '-ss', '%.1f' % ss, '-t', '%.1f' % t, '-i', v, '-map', '0:a:0',
+             '-af', 'astats=measure_overall=none:measure_perchannel=RMS_level', '-f', 'null', '-'], check=False)
+    vals = re.findall(r'RMS level dB:\s*(-?inf|-?[\d.]+)', r.stderr)
+    return [(-120.0 if 'inf' in x else float(x)) for x in vals[:canais]]
+
+
+def escolher_canal(rms, forcar):
+    if forcar == 'esquerdo':
+        return 'pan=stereo|c0=c0|c1=c0', 'canal esquerdo duplicado nos dois lados (forçado)'
+    if forcar == 'direito':
+        return 'pan=stereo|c0=c1|c1=c1', 'canal direito duplicado nos dois lados (forçado)'
+    if forcar == 'ambos' or not rms or len(rms) < 2:
+        return 'anull', 'áudio mantido como veio' + (' (mono)' if not rms else '')
+    e, d = rms[0], rms[1]
+    if e - d >= 10:
+        return 'pan=stereo|c0=c0|c1=c0', 'voz só no canal esquerdo (E %.0f dB, D %.0f dB): duplicada nos dois lados' % (e, d)
+    if d - e >= 10:
+        return 'pan=stereo|c0=c1|c1=c1', 'voz só no canal direito (E %.0f dB, D %.0f dB): duplicada nos dois lados' % (e, d)
+    return 'anull', 'voz nos dois canais (E %.0f dB, D %.0f dB)' % (e, d)
+
+
+def deepgram(mp3, saida):
+    chave = None
+    for ln in ENV_LOCAL.read_text(encoding='utf-8').splitlines():
+        if ln.startswith('DEEPGRAM_API_KEY='):
+            chave = ln.split('=', 1)[1].strip().strip('"').strip("'")
+    if not chave:
+        die('DEEPGRAM_API_KEY não está em %s' % ENV_LOCAL)
+    url = ('https://api.deepgram.com/v1/listen?model=nova-3&language=pt-BR&punctuate=true&smart_format=true'
+           '&diarize=true&utterances=true&paragraphs=true&numerals=true')
+    req = urllib.request.Request(url, data=Path(mp3).read_bytes(), method='POST',
+                                 headers={'Authorization': 'Token ' + chave, 'Content-Type': 'audio/mpeg'})
+    try:
+        with urllib.request.urlopen(req, timeout=1800) as r:
+            data = json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        die('Deepgram respondeu %s (402 = sem crédito): %s' % (e.code, e.read().decode('utf-8', 'replace')[:300]))
+    Path(saida).write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
+    return data
+
+
+def registrar_consumo(P, arquivo, data):
+    md = data.get('metadata', {})
+    minutos = float(md.get('duration') or 0) / 60
+    CONSUMO.mkdir(exist_ok=True)
+    f = CONSUMO / ('%s-editor-amarelo-%s.md' % (datetime.date.today().isoformat(), slug(P.name)[:50]))
+    novo = not f.is_file()
+    with open(f, 'a', encoding='utf-8') as fh:
+        if novo:
+            fh.write('# Editor Amarelo — %s\n\n- Projeto: `%s`\n- Locais, sem custo: Pad Cut AI (base), motor do estilo, ffmpeg.\n' % (P.name, P))
+        fh.write('- %s (BRT) — Deepgram nova-3 (pt-BR, pré-gravado): %.1f min de áudio (%s), request_id %s. '
+                 'Custo estimado US$ %.3f (tabela ~US$ %.4f/min, deepgram.com/pricing, consultada em 02/12/2026; saldo não consultado).\n'
+                 % (datetime.datetime.now().strftime('%d/%m/%Y %H:%M'), minutos, arquivo, md.get('request_id', '?'), minutos * DEEPGRAM_USD_MIN, DEEPGRAM_USD_MIN))
+    return minutos, minutos * DEEPGRAM_USD_MIN
+
+
+def escrever_texto(data, txt):
+    ut = data['results'].get('utterances') or []
+    linhas = ['[%s %.1f] S%s: %s' % ('%02d:%04.1f' % (int(u['start']) // 60, u['start'] % 60), u['start'], u['speaker'], u['transcript']) for u in ut]
+    Path(txt).write_text('\n'.join(linhas) + '\n', encoding='utf-8')
+    tempo = {}
+    for u in ut:
+        tempo[u['speaker']] = tempo.get(u['speaker'], 0) + u['end'] - u['start']
+    return len(ut), {('S%s' % k): round(v) for k, v in sorted(tempo.items())}
+
+
+def cmd_iniciar(a):
+    videos = []
+    for v in a.videos:
+        p = Path(v).expanduser().resolve()
+        if not p.is_file():
+            die('vídeo não encontrado: %s' % p)
+        videos.append(p)
+    hoje = datetime.date.today().isoformat()
+    perfil_nome = a.perfil or 'padrao'
+    if not (TK / 'perfis' / (perfil_nome + '.json')).is_file():
+        die('perfil "%s" não existe em %s' % (perfil_nome, TK / 'perfis'))
+    perfil = jload(TK / 'perfis' / (perfil_nome + '.json'))
+    if a.projeto:
+        P = Path(a.projeto).expanduser().resolve()
+    else:
+        raiz = Path(perfil['entregas']) if perfil.get('entregas') and Path(perfil['entregas']).is_dir() else videos[0].parent
+        P = raiz / ('%s-reels-amarelo-%s' % (hoje, slug(a.nome or videos[0].stem)))
+    T = P / '_trabalho'
+    for d in ('base', 'planos', 'qa'):
+        (T / d).mkdir(parents=True, exist_ok=True)
+    pjf = T / 'projeto.json'
+    pj = jload(pjf) if pjf.is_file() else {'criado': hoje, 'perfil': perfil_nome, 'fontes': {}}
+    if a.perfil:
+        pj['perfil'] = a.perfil
+    perfil = jload(TK / 'perfis' / (pj['perfil'] + '.json'))
+    print('PROJETO: %s' % P)
+    print('perfil: %s%s' % (pj['perfil'], ' (LUT %s a %d%%)' % (Path(perfil['lut']['file']).name, round(100 * perfil['lut'].get('opacidade', 1))) if perfil.get('lut') else ''))
+    for v in videos:
+        fid = slug(v.stem)
+        while fid in pj['fontes'] and pj['fontes'][fid]['source'] != str(v):
+            fid += '-2'
+        t0 = time.time()
+        meta, canais = probe(v)
+        f = pj['fontes'].setdefault(fid, {})
+        f.update({'source': str(v), 'video': meta})
+        wav, mp3 = T / ('audio-fonte-%s.wav' % fid), T / ('audio-%s.mp3' % fid)
+        if a.canal or not wav.is_file() or not mp3.is_file():
+            af, nota = escolher_canal(rms_canais(v, meta['duration'], canais), a.canal)
+            run(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-i', v,
+                 '-map', '0:a:0', '-af', af, '-ar', '48000', '-ac', '2', '-c:a', 'pcm_s16le', wav,
+                 '-map', '0:a:0', '-af', af, '-ac', '1', '-ar', '24000', '-c:a', 'libmp3lame', '-b:a', '48k', mp3])
+            f['audio'] = nota
+        tj = T / ('transcricao-%s.json' % fid)
+        if tj.is_file() and not a.retranscrever:
+            data, custo = jload(tj), 'reaproveitada (sem custo)'
+        else:
+            data = deepgram(mp3, tj)
+            minutos, usd = registrar_consumo(P, v.name, data)
+            custo = 'Deepgram nova-3, %.1f min, ~US$ %.3f (estimado)' % (minutos, usd)
+        nfalas, por_falante = escrever_texto(data, T / ('transcricao-%s.txt' % fid))
+        jsave(pjf, pj)
+        npal = len(data['results']['channels'][0]['alternatives'][0]['words'])
+        print('\nFONTE %s  (%s)' % (fid, v.name))
+        print('  vídeo: %dx%d %s, %.2f fps, %s (%.1f s)' % (meta['width'], meta['height'], 'vertical' if meta['height'] > meta['width'] else 'horizontal',
+                                                          meta['fps'], mmss(meta['duration']), meta['duration']))
+        print('  áudio: %s' % f.get('audio', '?'))
+        print('  transcrição: %s — %d palavras, %d falas, tempo por falante (s): %s' % (custo, npal, nfalas, por_falante))
+        print('  texto para ler: %s' % (T / ('transcricao-%s.txt' % fid)))
+        print('  (%.0f s)' % (time.time() - t0))
+    print('\nPróximo passo: ler o texto, escrever %s e rodar: amarelo.py cortar -p "%s"' % (T / 'cortes.json', P))
+
+
+# ---------------------------------------------------------------- palavras da fonte
+def cmd_palavras(a):
+    pr = Proj(a.projeto)
+    W = pr.palavras(pr.fonte_id(a.fonte))
+    linha, t0 = [], None
+
+    def solta():
+        if linha:
+            print('%8.2f | %s' % (linha[0][0], ' '.join(x[1] for x in linha)))
+
+    for w in W:
+        if a.inicio <= w['start'] <= a.fim:
+            if t0 is None or w['start'] - t0 > 6 or (linha and linha[-1][1].rstrip()[-1:] in '.?!'):
+                solta()
+                linha, t0 = [], w['start']
+            gap = w['start'] - linha[-1][2] if linha else 0
+            txt = ('<%.1f>' % gap if linha and gap > 0.6 else '') + w.get('punctuated_word', w['word']) + ('' if w.get('speaker', 0) == 0 else '[S%s]' % w['speaker'])
+            linha.append((w['start'], txt, w['end']))
+    solta()
+
+
+# ---------------------------------------------------------------- cortar (cortes.json -> picks.json)
+def achar(W, frase, lo, hi, perto=None, ultimo=False, key='', minimo=0):
+    toks = [nrm(t) for t in str(frase).split() if nrm(t)]
+    if not toks:
+        die('[%s] trecho vazio em "de"/"ate"' % key)
+    hits = [i for i, w in enumerate(W) if i >= minimo and lo <= w['start'] <= hi and i + len(toks) <= len(W)
+            and all(nrm(W[i + k]['word']) == t for k, t in enumerate(toks))]
+    if not hits:
+        perto_txt = ' '.join(w.get('punctuated_word', w['word']) for w in W if lo <= w['start'] <= min(hi, lo + 25))
+        die('[%s] não achei "%s" entre %.1f s e %.1f s da fonte. Use as palavras exatas da transcrição '
+            '(amarelo.py palavras -p ... %d %d). Começo desse intervalo: %s' % (key, frase, lo, hi, max(0, lo), hi, perto_txt[:300]))
+    i = min(hits, key=lambda i: abs(W[i]['start'] - perto)) if perto is not None else hits[0]
+    return i + len(toks) - 1 if ultimo else i
+
+
+def corrigir(ws, fixes, key):
+    feitas = []
+    i = 0
+    while i < len(ws):
+        for de, para in fixes:
+            dt = de.split()
+            seg = ws[i:i + len(dt)]
+            if len(seg) == len(dt) and [nrm(w['word']) for w in seg] == [nrm(x) for x in dt] and \
+               (len(dt) > 1 or seg[0]['word'].rstrip('.,?!') == dt[0]):
+                t0, t1, n = seg[0]['start'], seg[-1]['end'], len(para)
+                d = (t1 - t0) / n
+                cauda = re.sub(r'^.*?([.,?!]*)$', r'\1', seg[-1]['word'])
+                novo = list(para)
+                if cauda and novo[-1][-1:] not in '.,?!':
+                    novo[-1] += cauda
+                feitas.append('%s → %s (%.1f s)' % (' '.join(w['word'] for w in seg), ' '.join(novo), t0))
+                ws[i:i + len(dt)] = [dict(seg[0], word=novo[k], start=round(t0 + k * d, 4), end=round(t0 + (k + 1) * d, 4),
+                                          id_fim=seg[-1].get('id_fim', seg[-1]['id'])) for k in range(n)]
+                break
+        i += 1
+    return feitas
+
+
+def montar_picks(pr):
+    arq = pr.T / 'cortes.json'
+    if not arq.is_file():
+        die('falta %s (formato no LEIA-ME.md)' % arq)
+    cortes = jload(arq)
+    fixes = [(d, p) for d, p in pr.perfil.get('correcoes', [])]
+    if (pr.T / 'correcoes.json').is_file():
+        fixes += [(d, p) for d, p in jload(pr.T / 'correcoes.json')]
+    picks, vistos, relato = [], set(), []
+    for c in cortes:
+        key = c.get('key', '')
+        if not re.match(r'^[a-z0-9][a-z0-9-]*$', key) or key in vistos:
+            die('"key" inválida ou repetida: "%s" (use minúsculas, números e hífen)' % key)
+        vistos.add(key)
+        fid = pr.fonte_id(c.get('fonte'))
+        W = pr.palavras(fid)
+        sil = c.get('silencio', SILENCIO_PADRAO)
+        sil = max(0.4, float(sil)) if sil else None
+        spans, words, st_acc, n_sil = [], [], [0.0], 0
+        for s in c['spans']:
+            i = achar(W, s['de'], s['a'] - 3, s['a'] + 40, perto=s['a'], key=key)
+            if s.get('b') is not None:
+                j = achar(W, s['ate'], max(W[i]['start'], s['b'] - 30), s['b'] + 10, perto=s['b'], ultimo=True, key=key, minimo=i)
+            else:
+                j = achar(W, s['ate'], W[i]['start'], s['a'] + 100, ultimo=True, key=key, minimo=i)
+            st = max(W[i]['start'] - 0.10, (W[i - 1]['end'] + W[i]['start']) / 2 if i > 0 else 0)
+            en = min(W[j]['end'] + 0.22, W[j + 1]['start'] - 0.02 if j + 1 < len(W) else 1e9)
+            pula = set()
+            for sk in s.get('sem', []):
+                toks, flags, dentro, limpo = sk.split(), [], False, []
+                for t in toks:
+                    if t.startswith('['):
+                        dentro = True
+                    limpo.append(t.strip('[]'))
+                    flags.append(dentro)
+                    if t.endswith(']'):
+                        dentro = False
+                if not any(flags):
+                    flags = [True] * len(limpo)
+                ok = False
+                for p in range(i, j + 1):
+                    if all(p + k <= j and nrm(W[p + k]['word']) == nrm(t) for k, t in enumerate(limpo)) and \
+                       not any((p + k) in pula for k, f in enumerate(flags) if f):
+                        pula.update(p + k for k, f in enumerate(flags) if f)
+                        ok = True
+                        break
+                if not ok:
+                    die('[%s] "sem" não bate com a fala: "%s". O que vai entre colchetes sai; as palavras de fora são só contexto '
+                        'e precisam ser as exatas (amarelo.py palavras -p ... %d %d).' % (key, sk, W[i]['start'], W[j]['end'] + 1))
+            estado = {'seg': st, 'cur': []}
+
+            def fecha(e):
+                spans.append({'start': round(estado['seg'], 3), 'end': round(e, 3)})
+                for m in estado['cur']:
+                    words.append((m, st_acc[0] + W[m]['start'] - estado['seg'], st_acc[0] + W[m]['end'] - estado['seg']))
+                st_acc[0] += e - estado['seg']
+                estado['cur'] = []
+
+            k = i
+            while k <= j:
+                cur = estado['cur']
+                if k in pula:
+                    if cur:
+                        fecha(min(W[cur[-1]]['end'] + 0.08, (W[cur[-1]]['end'] + W[k]['start']) / 2))
+                    while k <= j and k in pula:
+                        k += 1
+                    if k <= j:
+                        estado['seg'] = max(W[k]['start'] - 0.08, (W[k - 1]['end'] + W[k]['start']) / 2)
+                    continue
+                if cur and sil and W[k]['start'] - W[cur[-1]]['end'] > sil:   # silêncio longo: encurta para ~0,25 s
+                    fecha(W[cur[-1]]['end'] + 0.14)
+                    estado['seg'] = W[k]['start'] - 0.10
+                    n_sil += 1
+                estado['cur'].append(k)
+                k += 1
+            if estado['cur']:
+                fecha(en)
+        ws = [{'id': m, 'start': round(x, 4), 'end': round(y, 4), 'word': W[m].get('punctuated_word', W[m]['word']),
+               'speaker': '0:speaker_%s' % W[m].get('speaker', 0), 'seg': 0, 'src_start': W[m]['start'], 'src_end': W[m]['end']} for m, x, y in words]
+        if not ws:
+            die('[%s] o corte ficou sem nenhuma palavra' % key)
+        ws[0]['word'] = ws[0]['word'][:1].upper() + ws[0]['word'][1:]
+        if ws[0]['start'] <= 0.15:   # o áudio guarda ~0,1 s de respiro antes da 1ª palavra; o texto dela vale desde o
+            ws[0]['start'] = 0.0     # quadro 0, senão os 3 primeiros quadros saíam sem a frase-gancho
+        feitas = corrigir(ws, fixes, key)
+        picks.append({'key': key, 'title': c.get('title', key), 'fonte': fid, 'spans': spans, 'duration': round(st_acc[0], 3), 'words': ws, 'pos_x': 0.5})
+        if c.get('enquadramento'):   # manual: {"centrar": true, "folga": 1.2} (o normal é a base corrigir sozinha)
+            picks[-1]['enquadramento'] = c['enquadramento']
+        relato.append((key, n_sil, feitas))
+    jsave(pr.T / 'picks.json', picks)
+    pr._picks = picks
+    return relato
+
+
+def faixas_fonte(pk):
+    """Trechos da fonte usados pelo corte, juntando emendas a menos de 5 s."""
+    out = []
+    for s in pk['spans']:
+        if out and s['start'] - out[-1][1] < 5:
+            out[-1][1] = s['end']
+        else:
+            out.append([s['start'], s['end']])
+    return ' e '.join('%s–%s' % (mmss(x), mmss(y)) for x, y in out)
+
+
+def imprimir_falas(pk, por_palavra=False):
+    ws = pk['words']
+    print('\n== %s — "%s" — %.1f s, %d trecho(s), fonte %s %s' % (pk['key'], pk['title'], pk['duration'], len(pk['spans']), pk.get('fonte', ''), faixas_fonte(pk)))
+    if por_palavra:
+        linha = []
+        for w in ws:
+            linha.append('%.2f:%s' % (w['start'], w['word']))
+            if len(linha) >= 9:
+                print('   ' + '  '.join(linha))
+                linha = []
+        if linha:
+            print('   ' + '  '.join(linha))
+        return
+    linha = []
+    for n, w in enumerate(ws):
+        gap = w['start'] - ws[n - 1]['end'] if n else 0
+        ant = ws[n - 1]   # emenda = a palavra não é a seguinte da fonte (palavra trocada pelas correções não conta)
+        emenda = bool(n) and w['id'] != ant['id'] and w['id'] != ant.get('id_fim', ant['id']) + 1
+        if linha and (len(linha) >= 9 or ws[n - 1]['word'][-1:] in '.?!' or gap > 0.45 or emenda):
+            print('%7.2f | %s' % (linha[0][0], ' '.join(x[1] for x in linha)))
+            linha = []
+        linha.append((w['start'], ('✂ ' if emenda else '') + w['word']))
+    if linha:
+        print('%7.2f | %s' % (linha[0][0], ' '.join(x[1] for x in linha)))
+
+
+def cmd_cortar(a):
+    pr = Proj(a.projeto)
+    relato = montar_picks(pr)
+    print('picks.json ok: %d corte(s). Tempos abaixo = tempo do corte (use-os no edicao.json). ✂ = emenda.' % len(relato))
+    for key, n_sil, feitas in relato:
+        pk = pr.pick(key)
+        imprimir_falas(pk)
+        if n_sil:
+            print('   (%d silêncio(s) longo(s) encurtado(s))' % n_sil)
+        for f in feitas:
+            print('   correção: ' + f)
+    print('\nPróximo passo: rodar "amarelo.py base -p ..." (pode ser em segundo plano) e escrever %s' % (pr.T / 'edicao.json'))
+
+
+def cmd_falas(a):
+    pr = Proj(a.projeto)
+    for k in pr.keys(a.keys):
+        imprimir_falas(pr.pick(k), a.palavras)
+
+
+# ---------------------------------------------------------------- base (Pad Cut) + quadros
+def hash_spans(pk):
+    txt = json.dumps([pk['spans'], pk.get('fonte')])
+    if pk.get('enquadramento'):
+        txt += json.dumps(pk['enquadramento'], sort_keys=True)
+    return hashlib.md5(txt.encode()).hexdigest()[:12]
+
+
+def base_ok(pr, key):
+    mp4, m = pr.T / 'base' / (key + '.mp4'), pr.T / 'base' / (key + '.json')
+    if not (mp4.is_file() and m.is_file()):
+        return False
+    d = jload(m)
+    return d.get('spans') == hash_spans(pr.pick(key)) and d.get('rosto') == pr.pj.get('rosto')
+
+
+def base_rodando(pr, key):
+    lock = pr.T / 'base' / (key + '.rodando')
+    if not lock.is_file():
+        return False
+    try:
+        os.kill(int(lock.read_text().strip()), 0)
+        return True
+    except (ValueError, OSError):
+        try:
+            lock.unlink()
+        except OSError:
+            pass
+        return False
+
+
+def extrair_quadros(pr, key):
+    """Quadros da base no cache do motor, com o MESMO comando do render.mjs (taxa constante, LUT do perfil junto).
+    O motor reaproveita o que achar lá; fazer aqui deixa a prévia e o render começarem direto."""
+    base = pr.T / 'base' / (key + '.mp4')
+    d = pr.T / 'quadros' / key / 'base'
+    lut = pr.lut()
+    st = base.stat()
+    carimbo = {'base': [st.st_size, int(st.st_mtime)], 'lut': lut}
+    cf = d / 'origem.json'
+
+    def em_dia():   # o cache só vale inteiro: mesma base, mesmo LUT e a mesma contagem de quadros gravada no fim
+        if not cf.is_file():
+            return 0
+        try:
+            c = jload(cf)
+        except ValueError:
+            return 0
+        n = len(jpgs(d))
+        return n if n and c.get('n') == n and all(c.get(k) == v for k, v in carimbo.items()) else 0
+
+    n = em_dia()
+    if n:
+        return n
+    trava = pr.T / 'quadros' / (key + '.extraindo')
+    trava.parent.mkdir(parents=True, exist_ok=True)
+    t0 = time.time()
+    while trava.is_file():   # outra chamada (a base em segundo plano, por exemplo) já está extraindo estes quadros
+        try:
+            pid = int(trava.read_text().strip())
+            if pid == os.getpid():
+                break
+            os.kill(pid, 0)
+        except (ValueError, OSError):
+            break
+        if time.time() - t0 > 900:
+            die('a extração dos quadros de %s está parada há 15 min (trava: %s)' % (key, trava))
+        time.sleep(1)
+    n = em_dia()
+    if n:
+        return n
+    trava.write_text(str(os.getpid()))
+    tmp = d.parent / ('base.tmp-%d' % os.getpid())   # extrai numa pasta à parte e só troca no fim
+    try:
+        shutil.rmtree(tmp, ignore_errors=True)
+        tmp.mkdir(parents=True)
+        args, cwd = ['ffmpeg', '-v', 'error', '-i', str(base)], None
+        if lut:
+            nome = Path(lut['file']).name
+            if not re.match(r'^[\w.-]+$', nome):
+                die('nome do arquivo de LUT com espaço ou caractere especial: %s' % nome)
+            cwd = str(Path(lut['file']).parent)
+            args += ['-filter_complex', '[0:v]format=gbrp,split[a][b];[b]lut3d=file=%s[l];[a][l]blend=all_mode=normal:all_opacity=%s,format=yuv420p[v]' % (nome, lut['opacidade']), '-map', '[v]']
+        r = subprocess.run(args + ['-q:v', '2', str(tmp / '%05d.jpg')], cwd=cwd, capture_output=True, text=True)
+        sem_appledouble(tmp)   # em disco exFAT o macOS cria ._*.jpg, que o motor contaria como quadros
+        n = len(jpgs(tmp))
+        if r.returncode != 0 or not n:
+            die('extração dos quadros da base falhou (%s):\n%s' % (key, (r.stderr or '')[-800:]))
+        jsave(tmp / 'origem.json', dict(carimbo, n=n))
+        shutil.rmtree(d, ignore_errors=True)
+        shutil.rmtree(d, ignore_errors=True)   # 2ª passada: no exFAT os ._ somem junto com o arquivo e atrapalham a 1ª
+        tmp.rename(d)
+        sem_appledouble(d)
+        return n
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+        try:
+            trava.unlink()
+        except OSError:
+            pass
+
+
+def folha(imagens, saida, cols, w=270, h=480):
+    """Folha de contato a partir de imagens soltas."""
+    imagens = [str(x) for x in imagens]
+    n = len(imagens)
+    if not n:
+        return None
+    args = ['ffmpeg', '-nostdin', '-v', 'error', '-y']
+    for f in imagens:
+        args += ['-i', f]
+    fc = ''.join('[%d:v]scale=%d:%d,setsar=1,format=yuv420p[s%d];' % (i, w, h, i) for i in range(n))
+    fc += ''.join('[s%d]' % i for i in range(n)) + 'concat=n=%d:v=1:a=0,tile=%dx%d:padding=4:color=0x202020' % (n, cols, math.ceil(n / cols))
+    run(args + ['-filter_complex', fc, '-frames:v', '1', '-q:v', '4', saida])
+    return saida
+
+
+def folha_base(pr, key):
+    """Folha de enquadramento: um quadro a cada ~2,5 s (de 12 a 24), 6 por linha, grande o bastante para ver a cabeça inteira."""
+    d = pr.T / 'quadros' / key / 'base'
+    js = jpgs(d)
+    if not js:
+        return None
+    q = max(12, min(24, int(round(pr.pick(key)['duration'] / 2.5))))
+    idx = sorted(set(int(round(x * (len(js) - 1) / (q - 1))) for x in range(q)))
+    return folha([d / js[i] for i in idx], pr.T / 'qa' / (key + '-base.jpg'), 6, 360, 640)
+
+
+def texto_enquadramento(e):
+    """Resumo da checagem automática de enquadramento da base (feita no _base, com o detector de rostos do Pad Cut)."""
+    if not e:
+        return ''
+    feito = []
+    if e.get('centrar'):
+        feito.append('close centrado na cabeça')
+    if e.get('folga', 1) > 1:
+        feito.append('close %d%% mais aberto' % round((e['folga'] - 1) * 100))
+    partes = []
+    if e.get('auto'):
+        partes.append('corrigido sozinho (%s)' % ', '.join(feito))
+    elif feito:
+        partes.append(', '.join(feito))
+    if e.get('cortada'):
+        partes.append('AVISO: cabeça possivelmente cortada na borda em ' + ', '.join('%.1f–%.1f s' % (x[0], x[1]) for x in e['cortada'][:6]))
+    if e.get('sem_rosto'):
+        partes.append('AVISO: nenhum rosto achado em ' + ', '.join('%.1f–%.1f s' % (x[0], x[1]) for x in e['sem_rosto'][:6]))
+    if not e.get('cortada') and not e.get('sem_rosto'):
+        partes.append('cabeça inteira no quadro em todas as amostras')
+    return 'enquadramento: ' + '; '.join(partes)
+
+
+def fazer_base(pr, key):
+    out = pr.T / 'base'
+    lock, log, marca, enq = out / (key + '.rodando'), out / (key + '.log'), out / (key + '.json'), out / (key + '.enq.json')
+    out.mkdir(parents=True, exist_ok=True)
+    lock.write_text(str(os.getpid()))
+    try:
+        for f in (marca, enq):   # a base só volta a valer quando TUDO terminar (vídeo, quadros e folha)
+            try:
+                f.unlink()
+            except OSError:
+                pass
+        t0 = time.time()
+        with open(log, 'w', encoding='utf-8') as lg:
+            r = subprocess.run([str(PADCUT_PY), str(Path(__file__).resolve()), '_base', '-p', str(pr.P), key], stdout=lg, stderr=subprocess.STDOUT)
+        if r.returncode != 0:
+            return 'base FALHOU %s — fim do log (%s):\n%s' % (key, log, log.read_text(encoding='utf-8', errors='replace')[-1200:])
+        shutil.rmtree(pr.T / 'quadros' / key, ignore_errors=True)
+        t1 = time.time()
+        n = extrair_quadros(pr, key)
+        f = folha_base(pr, key)
+        e = jload(enq) if enq.is_file() else None
+        jsave(marca, {'spans': hash_spans(pr.pick(key)), 'rosto': pr.pj.get('rosto'), 'enquadramento': e,
+                      'feito': datetime.datetime.now().isoformat(timespec='seconds')})
+        return 'base ok %s: %.1f s de vídeo em %.0f s (+%.0f s para %d quadros).\n   %s\n   folha para conferir o enquadramento: %s' % (
+            key, pr.pick(key)['duration'], t1 - t0, time.time() - t1, n, texto_enquadramento(e) or 'enquadramento: sem checagem automática', f or '(sem folha)')
+    finally:
+        try:
+            lock.unlink()
+        except OSError:
+            pass
+
+
+def garantir_base(pr, key):
+    if base_rodando(pr, key):   # primeiro a trava: a base só está pronta quando quadros e folha também terminaram
+        print('esperando a base de %s (já em andamento)…' % key, flush=True)
+        t0 = time.time()
+        while base_rodando(pr, key):
+            if time.time() - t0 > 1500:
+                die('a base de %s está demorando mais de 25 min; veja %s' % (key, pr.T / 'base' / (key + '.log')))
+            time.sleep(2)
+    if base_ok(pr, key):
+        return
+    msg = fazer_base(pr, key)
+    print(msg, flush=True)
+    if 'FALHOU' in msg:
+        sys.exit(1)
+
+
+def cmd_base(a):
+    pr = Proj(a.projeto)
+    mudou = False
+    if a.sem_filtro_rosto and pr.pj.get('rosto'):
+        pr.pj.pop('rosto')
+        mudou = True
+    if a.rosto_h_min is not None or a.rosto_cx_min is not None or a.rosto_cx_max is not None:
+        r = dict(pr.pj.get('rosto') or {'soMaior': True})
+        for nome, v in (('hMin', a.rosto_h_min), ('cxMin', a.rosto_cx_min), ('cxMax', a.rosto_cx_max)):
+            if v is not None:
+                r[nome] = v
+        pr.pj['rosto'] = r
+        mudou = True
+    if mudou:
+        pr.salvar()
+    if not PADCUT_PY.is_file():
+        die('Python do Pad Cut AI não encontrado: %s' % PADCUT_PY)
+    pend = [k for k in pr.keys(a.keys) if a.refazer or not base_ok(pr, k)]
+    pend = [k for k in pend if not base_rodando(pr, k)]
+    if not pend:
+        print('bases em dia: nada a fazer.')
+        return
+    (pr.T / 'base').mkdir(parents=True, exist_ok=True)
+    for k in pend:   # trava todas já: a prévia que chegar antes da vez de um corte espera, em vez de renderizar em dobro
+        (pr.T / 'base' / (k + '.rodando')).write_text(str(os.getpid()))
+    falhou = False
+    with ThreadPoolExecutor(max_workers=max(1, a.paralelo)) as ex:
+        for msg in ex.map(lambda k: fazer_base(pr, k), pend):
+            print(msg, flush=True)
+            falhou = falhou or 'FALHOU' in msg
+    if falhou:
+        sys.exit(1)
+
+
+def cmd__base(a):
+    """Interno: roda no Python do Pad Cut AI e renderiza a base limpa (9:16, close no rosto, sem legenda/título/marca)."""
+    sys.path.insert(0, str(PADCUT))
+    from padcutai.render import render_clip
+    from padcutai.server import render_options
+    from padcutai.tools import load_config
+    from padcutai import reframe
+    from padcutai import render as pc_render
+    import numpy as np
+    pr = Proj(a.projeto)
+    pk = pr.pick(a.keys[0])
+    fonte = pr.pj['fontes'][pk.get('fonte') or pr.fonte_id()]
+    r = pr.pj.get('rosto')
+    amostrar, detector = reframe.sample_faces, reframe.face_detector   # os originais do Pad Cut
+    close_min, close_face = pc_render.CLOSE_MIN, pc_render.CLOSE_FACE
+    estado = {'centrar': False}
+
+    def perfil_de(f, w):
+        """Quanto o rosto está de perfil (0 = de frente, 1 = perfil): de perfil os dois olhos quase coincidem.
+        Devolve também o lado para onde olha (+1 direita, -1 esquerda)."""
+        olhos = abs(float(f[4]) - float(f[6])) / max(w, 1.0)
+        return min(1.0, max(0.0, (0.26 - olhos) / 0.20)), (1 if float(f[8]) >= (float(f[4]) + float(f[6])) / 2 else -1)
+
+    def detector_anotado(width, height):
+        """O detector do Pad Cut, guardando ao lado, por quadro, o perfil de cada rosto (o Pad Cut não guarda os pontos)."""
+        det = detector(width, height)
+        notas = []
+
+        class D(object):
+            def detect(self, frame):
+                res = det.detect(frame)
+                linha = []
+                for f in (res[1] if res[1] is not None else []):
+                    x, y, w, h = (float(v) for v in f[:4])
+                    p, lado = perfil_de(f, w)
+                    linha.append(((x + w / 2) / width, (y + h / 2) / height, p, lado, h / width))
+                notas.append(linha)
+                return res
+        d = D()
+        d.notas = notas
+        estado['notas'] = notas
+        return d
+
+    def amostras(*x, **k):
+        """Rostos do Pad Cut com dois ajustes opcionais: o filtro de rosto do projeto (sala com TV) e, quando a
+        checagem acusa cabeça cortada, o centro deslocado do rosto para o meio da cabeça (de perfil, o detector
+        marca só a frente do rosto e o close cortava a nuca)."""
+        estado['notas'] = None
+        out = amostrar(*x, **k)
+        notas = estado.get('notas') or []
+        if estado['centrar'] and len(notas) >= len(out):
+            trilha = []   # por amostra: (perfil, lado, altura) do maior rosto
+            for n, s in enumerate(out):
+                f0 = s['faces'][0] if s['faces'] else None
+                achou = min(notas[n], key=lambda q: abs(q[0] - f0['cx']) + abs(q[1] - f0['cy'])) if f0 and notas[n] else None
+                trilha.append(achou)
+            for n, s in enumerate(out):
+                if not s['faces'] or not trilha[n]:
+                    continue
+                f0 = s['faces'][0]
+                viz = []   # vizinhas na mesma pose (o rosto não saltou): mediana tira o ruído do detector
+                for m in range(max(0, n - 3), min(len(out), n + 4)):
+                    g = out[m]['faces'][0] if out[m]['faces'] else None
+                    if g and trilha[m] and abs(g['cx'] - f0['cx']) < 0.05 and 0.8 < g['h'] / f0['h'] < 1.25:
+                        viz.append(trilha[m])
+                p = sorted(q[2] for q in viz)[len(viz) // 2]
+                lado = 1 if sum(q[3] for q in viz) >= 0 else -1
+                f0['cx_original'] = f0['cx']
+                f0['cx_novo'] = f0['cx'] - lado * p * 0.5 * trilha[n][4]
+            for s in out:   # aplica depois, para a vizinhança acima comparar as posições originais
+                if s['faces'] and 'cx_novo' in s['faces'][0]:
+                    s['faces'][0]['cx'] = s['faces'][0].pop('cx_novo')
+        if r:   # ex.: sala com TV ao fundo mostrando rostos; fica só o maior rosto dentro dos limites
+            for s in out:
+                fs = s['faces'][:1] if r.get('soMaior', True) else s['faces']
+                s['faces'] = [f for f in fs if f['h'] >= r.get('hMin', 0) and r.get('cxMin', 0) <= f.get('cx_original', f['cx']) <= r.get('cxMax', 1)]
+                s['count'] = len(s['faces'])
+        return out
+
+    reframe.sample_faces = amostras
+    reframe.face_detector = detector_anotado
+
+    def medir(mp4):
+        """Checagem da base pronta (9:16), 4 amostras por segundo: estima a cabeça inteira a partir do rosto (de perfil
+        ela se estende para trás ~1,45x a altura do rosto) e acusa quando ela passa da borda do quadro."""
+        W, H, FPS = 360, 640, 4
+        p = subprocess.Popen(['ffmpeg', '-nostdin', '-v', 'error', '-i', str(mp4), '-vf', 'fps=%d,scale=%d:%d' % (FPS, W, H),
+                              '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-'], stdout=subprocess.PIPE)
+        det, am, n = detector(W, H), [], 0
+        while True:
+            d = p.stdout.read(W * H * 3)
+            if len(d) < W * H * 3:
+                break
+            _, found = det.detect(np.frombuffer(d, np.uint8).reshape(H, W, 3))
+            t, n = n / float(FPS), n + 1
+            if found is None or not len(found):
+                am.append((t, None))
+                continue
+            f = max(found, key=lambda q: q[2] * q[3])
+            x, y, w, h = (float(v) for v in f[:4])
+            pf, lado = perfil_de(f, w)
+            prof = h * (1.0 + 0.45 * pf)
+            frente = x + w * 1.03 if lado > 0 else x - w * 0.03
+            tras = frente - lado * prof
+            am.append((t, max(-min(frente, tras), max(frente, tras) - W, 0.0) / W))
+        p.wait()
+
+        def grupos(cond, minimo, vao):
+            out, cur = [], []
+            for t, v in am:
+                if cond(v):
+                    if cur and t - cur[-1][0] > vao:
+                        if len(cur) >= minimo:
+                            out.append(cur)
+                        cur = []
+                    cur.append((t, v))
+            if len(cur) >= minimo:
+                out.append(cur)
+            return out
+        return {'cortada': [[g[0][0], g[-1][0] + 0.25, round(max(v for _, v in g), 3)] for g in grupos(lambda v: v is not None and v > 0.015, 2, 0.5)],
+                'sem_rosto': [[g[0][0], g[-1][0] + 0.25] for g in grupos(lambda v: v is None, 8, 0.3)]}
+
+    opts = render_options({'style': 'sem', 'layout': 'focus', 'close': 'ritmo', 'title': False, 'title_style': 'discreto',
+                           'handle': '', 'platform': 'tiktok', 'voice': 'leve', 'normalize': True, 'enhance': True})
+    out = pr.T / 'base'
+    work = out / ('work-' + pk['key'])
+    final = out / (pk['key'] + '.mp4')
+    manual = pk.get('enquadramento') or {}
+    centrar, folga, auto, med = bool(manual.get('centrar')), float(manual.get('folga', 1.0)), False, None
+    for tentativa in range(3):
+        estado['centrar'] = centrar
+        pc_render.CLOSE_MIN, pc_render.CLOSE_FACE = min(1.0, close_min * folga), close_face * folga
+        shutil.rmtree(work, ignore_errors=True)
+        t0 = time.time()
+        feito = render_clip(load_config(), fonte['source'], fonte['video'], dict(pk, id='base-' + pk['key']), opts, out, work, lambda p: None, deliver=False)
+        Path(feito).replace(final)
+        shutil.rmtree(work, ignore_errors=True)
+        print('ok %s: %.1f s de vídeo em %.0f s (centrar=%s, folga=%.2f)' % (pk['key'], pk['duration'], time.time() - t0, centrar, folga), flush=True)
+        try:
+            med = medir(final)
+        except Exception as e:   # a checagem é um apoio; se ela falhar, a base vale e a folha é conferida no olho
+            print('checagem de enquadramento falhou: %r' % (e,), flush=True)
+            med = None
+            break
+        print('enquadramento: %s' % json.dumps(med), flush=True)
+        if not med['cortada'] or manual.get('fixo'):
+            break
+        # cabeça cortada: 1º centra o close na cabeça (não muda o tamanho); se não bastar, abre o close 20%
+        if not centrar:
+            centrar = True
+        elif folga < 1.19:
+            folga = round(folga * 1.2, 2)
+        else:
+            break
+        auto = True
+    jsave(out / (pk['key'] + '.enq.json'), dict(med or {}, centrar=centrar, folga=folga, auto=auto, conferido=med is not None))
+
+
+# ---------------------------------------------------------------- edicao.json -> plano do motor
+def nome_arquivo(s):
+    s = re.sub(r'[:/\\]+', ' -', str(s))
+    s = re.sub(r'[()\[\]"?*<>|]+', '', s)
+    return re.sub(r'\s+', ' ', s).strip()
+
+
+def edicoes(pr):
+    f = pr.T / 'edicao.json'
+    if not f.is_file():
+        die('falta %s (formato no LEIA-ME.md)' % f)
+    return {e['key']: e for e in jload(f)}
+
+
+def montar_plano(pr, ed, pk):
+    """Devolve (plano, erros, avisos, tempos_de_previa). Reproduz o alinhamento do motor para acusar texto que não bate."""
+    erros, avisos, marcas = [], [], []
+    W = [{'n': SYN.get(nrm_motor(w['word']), nrm_motor(w['word'])), 's': w['start'], 'e': w['end'], 'w': w['word'], 'rep': False} for w in pk['words']]
+
+    def tok(txt):
+        return [SYN.get(t, t) for t in (nrm_motor(x) for x in str(txt or '').split()) if t]
+
+    def alinha(toks, perto, livre=True):
+        melhor, bd = -1, 1e9
+        for i in range(len(W) - len(toks) + 1):
+            if all((not livre or not W[i + k]['rep']) and W[i + k]['n'] == t for k, t in enumerate(toks)):
+                d = abs(W[i]['s'] - perto)
+                if d < bd:
+                    bd, melhor = d, i
+        return melhor if bd < 4 else -1
+
+    def fala_perto(t):
+        return ' '.join(w['w'] for w in W if t - 2 <= w['s'] <= t + 4.5)
+
+    def t_visivel(j):
+        prox = W[j + 1]['s'] if j + 1 < len(W) else W[j]['e'] + 1
+        return round(max(W[j]['s'] + 0.05, min(W[j]['e'] - 0.02, prox - 0.24)), 2)   # texto completo e ainda na tela
+
+    inicios = []
+    faixas = []   # (início, fim) de cada destaque, no tempo do corte
+    cards = []
+    for c in ed.get('cartoes', []):
+        t = float(c.get('t', 0))
+        if 'digitado' in c:
+            ls = c['digitado'] if isinstance(c['digitado'], list) else [c['digitado']]
+            ls = [x for x in ls if x][:2]
+            states = [{'t': t, 'lines': [{'text': ls[0], 'cls': 'thin', 'typed': True}]}]
+            if len(ls) > 1:
+                states.append({'t': t, 'lines': [{'text': ls[0], 'cls': 'thin', 'typed': True}, {'text': ls[1], 'cls': 'small', 'typed': True}]})
+            novos = ls
+        elif 'palavras' in c:
+            novos = [x for x in c['palavras'] if x]
+            states = [{'t': t, 'lines': [{'text': x, 'cls': 'big'}]} for x in novos]
+            if any(novos[q] == novos[q - 1] for q in range(1, len(novos))):
+                avisos.append('cartão %.1f s: palavra repetida em seguida ("palavras"); a segunda não troca' % t)
+        else:
+            erros.append('cartão %.1f s: use "digitado": ["linha fina", "linha amarela"] ou "palavras": ["UMA", "POR VEZ"]' % t)
+            continue
+        ult, ini_c = -1, None
+        for q, txt in enumerate(novos):
+            toks = tok(txt)
+            i = alinha(toks, W[ult]['e'] if ult >= 0 else t) if toks else -1
+            if i < 0:
+                erros.append('cartão %.1f s: "%s" não são palavras exatas e seguidas da fala. Fala perto de %.1f s: %s' % (t, txt, t, fala_perto(t)))
+                continue
+            for k in range(len(toks)):
+                W[i + k]['rep'] = True
+            if ult < 0:
+                inicios.append(W[i]['s'])
+                ini_c = W[i]['s']
+            ult = i + len(toks) - 1
+            marcas.append((t_visivel(ult), 'cartão'))
+        if ult >= 0:
+            faixas.append((ini_c, W[ult]['e']))
+        cards.append({'t0': t, 't1': t + 2, 'states': states})
+
+    locks = []
+    for b in ed.get('blocos', []):
+        t = float(b.get('t', 0))
+        tipo = b.get('tipo', 'serifa')
+        cima, grande, baixo = b.get('cima', ''), b.get('grande', ''), b.get('baixo', '')
+        if tipo not in ('serifa', 'larga'):
+            erros.append('bloco %.1f s: "tipo" é "serifa" (amarela) ou "larga" (branca)' % t)
+            continue
+        if not grande or (tipo == 'serifa' and not cima):
+            erros.append('bloco %.1f s: falta "grande"%s' % (t, ' ou "cima" (a serifa precisa da linha fina de cima)' if tipo == 'serifa' else ''))
+            continue
+        toks = tok(' '.join(x for x in (cima, grande, baixo) if x))
+        i = alinha(toks, t)
+        if i < 0:
+            erros.append('bloco %.1f s: "%s / %s" não são palavras exatas e seguidas da fala (ou já estão em outro bloco/cartão). '
+                         'Fala perto de %.1f s: %s' % (t, cima, grande, t, fala_perto(t)))
+        else:
+            j = i + len(toks) - 1
+            for k in range(i, j + 1):
+                W[k]['rep'] = True
+            inicios.append(W[i]['s'])
+            faixas.append((W[i]['s'], W[j]['e']))
+            marcas.append((t_visivel(j), 'bloco'))
+        if len(grande) > 24:
+            avisos.append('bloco %.1f s: palavra grande com %d letras ("%s") fica pequena; prefira 1–3 palavras' % (t, len(grande), grande))
+        L = {'t0': t, 't1': t + 2, 'big': grande, 'look': 'serif' if tipo == 'serifa' else 'wide'}
+        if cima:
+            L['top'] = cima
+        if baixo:
+            L['bot'] = baixo
+        if tipo == 'larga':
+            L['color'] = 'white'
+        locks.append(L)
+
+    pauses = []
+    for p in ed.get('pausas', []):
+        if isinstance(p, (int, float)):
+            at = float(p)
+        else:
+            toks = tok(p.get('apos', ''))
+            i = -1
+            if toks and p.get('t') is not None:
+                i = alinha(toks, float(p['t']), livre=False)
+            elif toks:   # sem "t": vale se a frase aparece uma vez só
+                cands = [q for q in range(len(W) - len(toks) + 1) if all(W[q + k]['n'] == x for k, x in enumerate(toks))]
+                i = cands[0] if len(cands) == 1 else -1
+            if i < 0:
+                erros.append('pausa: "%s" não achado na fala (ou aparece mais de uma vez: informe "t")' % p.get('apos'))
+                continue
+            j = i + len(toks) - 1
+            prox = W[j + 1]['s'] if j + 1 < len(W) else W[j]['e'] + 1
+            at = round(max(W[j]['e'] - 0.02, min(W[j]['e'] + 0.04, prox - 0.05)), 2)
+        dentro = [w for w in W if w['s'] + 0.03 < at < w['e'] - 0.12]
+        if dentro:
+            avisos.append('pausa em %.2f s cai no meio da palavra "%s" (%.2f–%.2f)' % (at, dentro[0]['w'], dentro[0]['s'], dentro[0]['e']))
+        pauses.append({'at': at, 'dur': PAUSA_PRETA})
+
+    zooms = []
+    for z in ed.get('zooms', []):
+        try:
+            z0, z1, zs = float(z[0]), float(z[1]), float(z[2]) if len(z) > 2 else 1.12
+        except (TypeError, ValueError, IndexError):
+            erros.append('zoom inválido: %s (use [inicio, fim, escala])' % (z,))
+            continue
+        if not (z1 > z0 and 1.0 < zs <= 1.3):
+            erros.append('zoom inválido: %s (fim > início e escala entre 1.05 e 1.3)' % (z,))
+            continue
+        zooms.append({'t0': z0, 't1': z1, 's': zs, 'oy': 0})
+
+    dur = pk['duration']
+    if not locks and not cards:
+        erros.append('edição sem nenhum bloco nem cartão')
+    if inicios and min(inicios) > 0.35:
+        avisos.append('ABERTURA: o primeiro destaque só entra em %.1f s. A frase-gancho precisa estar na tela desde o quadro 0 (primeiro bloco em t=0, com as primeiras palavras da fala).' % min(inicios))
+    # ritmo: tempo só de legenda = do fim de um destaque (última palavra dele) até a primeira palavra do seguinte
+    fim_ant = 0.0
+    for x, y in sorted(faixas) + [(dur, dur)]:
+        if x - fim_ant > 7.0:
+            avisos.append('%.0f s só de legenda, de %.1f s a %.1f s; o estilo pede um destaque (bloco ou cartão) a cada 3–5 s' % (x - fim_ant, fim_ant, x))
+        fim_ant = max(fim_ant, y)
+
+    fid = pk.get('fonte') or pr.fonte_id()
+    nome = nome_arquivo(ed.get('nome') or pk['title'])
+    pasta = ed.get('pasta', 'REELS')
+    plano = {'style': 'amarelo', 'key': pk['key'], 'picks': str(pr.T / 'picks.json'), 'base': str(pr.T / 'base' / (pk['key'] + '.mp4')),
+             'out': str(pr.P / pasta / (nome + '.mp4')), 'locks': locks, 'cards': cards, 'fx': [], 'pauses': pauses, 'zooms': zooms,
+             'audioFonte': str(pr.T / ('audio-fonte-%s.wav' % fid)), 'qaDir': str(pr.T / 'qa'), 'lufs': LUFS_ALVO}
+    sfx = sfx_dir()
+    if sfx:
+        plano['sfxDir'] = sfx
+    lut = pr.lut()
+    if lut:
+        plano['lut'] = lut
+    if ed.get('textY'):
+        plano['textY'] = ed['textY']
+
+    def shift(bt):
+        return bt + sum(p['dur'] for p in pauses if bt >= p['at'])
+    meio = sorted(set(round(shift(t), 2) for t, _ in marcas if t > 0.45))
+    if len(meio) > 16:
+        passo = (len(meio) - 1) / 15.0
+        meio = [meio[int(round(q * passo))] for q in range(16)]
+    tempos = [0.0, 0.4] + meio   # 0.0 e 0.4 = abertura (rosto nítido e frase-gancho entrando)
+    return plano, erros, avisos, tempos
+
+
+def preparar_planos(pr, keys):
+    eds = edicoes(pr)
+    keys = keys or [k for k in (p['key'] for p in pr.picks()) if k in eds]
+    if not keys:
+        die('edicao.json não tem nenhum corte que exista no picks.json')
+    titulos, nomes = {p['key']: p['title'] for p in pr.picks()}, {}
+    for k, e in eds.items():   # dois cortes com o mesmo nome de arquivo: um apagaria a entrega do outro
+        if k in titulos:
+            n = (e.get('pasta', 'REELS'), nome_arquivo(e.get('nome') or titulos[k]).lower())
+            if n in nomes:
+                die('edicao.json: os cortes "%s" e "%s" têm o mesmo nome de arquivo ("%s"); mude o "nome" de um deles' % (nomes[n], k, n[1]))
+            nomes[n] = k
+    planos, ruim = {}, False
+    for key in keys:
+        if key not in eds:
+            die('edicao.json não tem o corte "%s"' % key)
+        plano, erros, avisos, tempos = montar_plano(pr, eds[key], pr.pick(key))
+        for e in erros:
+            print('ERRO [%s] %s' % (key, e))
+        for w in avisos:
+            print('AVISO [%s] %s' % (key, w))
+        ruim = ruim or bool(erros)
+        jsave(pr.T / 'planos' / (key + '.json'), plano)
+        planos[key] = (plano, tempos)
+    if ruim:
+        print('\nCorrija os ERROS no edicao.json (os textos de blocos e cartões são as palavras exatas e seguidas da fala; veja "amarelo.py falas -p ... --palavras").')
+        sys.exit(1)
+    return planos
+
+
+def rodar_motor(pr, key, extra, log):
+    env = dict(os.environ, CHROME=chrome(), SCRATCH=str(pr.T / 'quadros'))
+    r = subprocess.run([node(), str(motor() / 'render.mjs'), str(pr.T / 'planos' / (key + '.json'))] + extra,
+                       capture_output=True, text=True, encoding='utf-8', errors='replace', env=env)
+    out = (r.stdout + '\n' + r.stderr).replace('\r', '\n')
+    out = '\n'.join(l for l in out.split('\n') if not re.match(r'^\d+/\d+ quadros', l.strip()) and 'ERR_FILE_NOT_FOUND' not in l)
+    Path(log).write_text(out, encoding='utf-8')
+    return r.returncode, out
+
+
+def cmd_previa(a):
+    pr = Proj(a.projeto)
+    planos = preparar_planos(pr, a.keys)
+    for key, (plano, tempos) in planos.items():
+        garantir_base(pr, key)
+        extrair_quadros(pr, key)
+        pdir = pr.T / 'quadros' / key / 'preview'
+        shutil.rmtree(pdir, ignore_errors=True)
+        t0 = time.time()
+        rc, out = rodar_motor(pr, key, ['--preview', ','.join('%.2f' % t for t in tempos)], pr.T / 'qa' / (key + '-previa.log'))
+        for l in out.split('\n'):
+            if 'AVISO' in l or 'não bate' in l or 'Error' in l or 'erro' in l:
+                print('[%s] %s' % (key, l.strip()))
+        if rc != 0:
+            die('[%s] a prévia falhou; veja %s\n%s' % (key, pr.T / 'qa' / (key + '-previa.log'), out[-800:]))
+        imgs = [pdir / ('t%.2f.jpg' % t) for t in tempos]
+        imgs = [f for f in imgs if f.is_file()]
+        f = folha(imgs, pr.T / 'qa' / (key + '-previa.jpg'), 6, 360, 640)
+        print('prévia ok %s (%.0f s): %d quadros em %s' % (key, time.time() - t0, len(imgs), f))
+        print('   tempos (s), na ordem da folha, 6 por linha: ' + ' '.join('%.2f' % t for t in tempos))
+    print('\nOlhe a(s) folha(s): frase-gancho inteira no 1º quadro, nada cortado nas bordas, texto legível, rosto inteiro. Depois: amarelo.py finalizar -p ...')
+
+
+# ---------------------------------------------------------------- finalizar
+def conferir(arq):
+    info = json.loads(run(['ffprobe', '-v', 'error', '-show_streams', '-show_format', '-of', 'json', arq]).stdout)
+    v = next(s for s in info['streams'] if s['codec_type'] == 'video')
+    au = next((s for s in info['streams'] if s['codec_type'] == 'audio'), None)
+    dur = float(info['format']['duration'])
+    r = run(['ffmpeg', '-nostdin', '-hide_banner', '-i', arq, '-map', '0:a:0', '-af',
+             'ebur128,astats=measure_overall=none:measure_perchannel=RMS_level', '-f', 'null', '-'], check=False)
+    m = re.findall(r'I:\s*(-?[\d.]+) LUFS', r.stderr)
+    lufs = float(m[-1]) if m else None
+    rms = [(-120.0 if 'inf' in x else float(x)) for x in re.findall(r'RMS level dB:\s*(-?inf|-?[\d.]+)', r.stderr)][:2]
+    problemas = []
+    if (int(v['width']), int(v['height'])) != (1080, 1920):
+        problemas.append('resolução %sx%s (esperado 1080x1920)' % (v['width'], v['height']))
+    if not au or int(au.get('channels', 0)) != 2:
+        problemas.append('áudio não é estéreo')
+    if lufs is None or not (-16.0 <= lufs <= -12.0):
+        problemas.append('volume fora do padrão: %s LUFS (esperado perto de -14)' % lufs)
+    if len(rms) == 2 and abs(rms[0] - rms[1]) > 3:
+        problemas.append('um lado do áudio mais baixo que o outro (E %.0f dB, D %.0f dB)' % (rms[0], rms[1]))
+    resumo = '%sx%s, %.2f fps, %.1f s, %.1f MB, áudio %s LUFS (E %s / D %s dB)' % (
+        v['width'], v['height'], float(Fraction(v['r_frame_rate'])), dur, Path(arq).stat().st_size / 1e6, lufs,
+        '%.0f' % rms[0] if rms else '?', '%.0f' % rms[1] if len(rms) > 1 else '?')
+    return dur, resumo, problemas
+
+
+def folha_final(pr, key, arq, dur):
+    n = 18
+    saida = pr.T / 'qa' / (key + '-final.jpg')
+    passo = max(dur / n, 0.2)
+    run(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-i', arq, '-vf',
+         "select='eq(n,0)+gte(t-prev_selected_t,%.3f)',scale=360:640,tile=6x3:padding=4:color=0x202020" % passo,
+         '-fps_mode', 'passthrough', '-frames:v', '1', '-q:v', '4', saida], check=False)
+    return saida if saida.is_file() else None
+
+
+def guardar_anterior(pr, arq):
+    """Move a versão anterior de um final para _trabalho/anteriores (nada de entrega é sobrescrito ou apagado)."""
+    arq = Path(arq)
+    if not arq.is_file():
+        return None
+    d = pr.T / 'anteriores'
+    d.mkdir(parents=True, exist_ok=True)
+    dest = d / ('%s--%s%s' % (arq.stem, time.strftime('%Y%m%d-%H%M%S'), arq.suffix))
+    shutil.move(str(arq), str(dest))
+    return dest
+
+
+def assinatura(plano):
+    return hashlib.md5(json.dumps(plano, sort_keys=True, ensure_ascii=False).encode('utf-8')).hexdigest()[:12]
+
+
+def cmd_finalizar(a):
+    pr = Proj(a.projeto)
+    planos = preparar_planos(pr, a.keys)
+    reg = pr.T / 'entregas.json'
+    entregas = jload(reg) if reg.is_file() else {}
+    tudo_ok = True
+    for key, (plano, _) in planos.items():
+        garantir_base(pr, key)
+        extrair_quadros(pr, key)
+        Path(plano['out']).parent.mkdir(parents=True, exist_ok=True)
+        ant = entregas.get(key)
+        if isinstance(ant, str):
+            ant = {'out': ant, 'ok': True}
+        guardados = []   # (onde estava, onde ficou guardado)
+        for velho in dict.fromkeys([(ant or {}).get('out'), plano['out']]):
+            if not velho or not Path(velho).is_file():
+                continue
+            if ant and velho == ant.get('out') and not ant.get('ok'):
+                Path(velho).unlink()   # render anterior reprovado na checagem: não é entrega, não se guarda
+                continue
+            g = guardar_anterior(pr, velho)
+            if g:
+                guardados.append((velho, g))
+        t0 = time.time()
+        rc, out = rodar_motor(pr, key, ['--workers', str(a.workers), '--com-qa'], pr.T / 'qa' / (key + '-render.log'))
+        seg = time.time() - t0
+        if rc != 0 or not Path(plano['out']).is_file():
+            print('RENDER FALHOU [%s] — veja %s\n%s' % (key, pr.T / 'qa' / (key + '-render.log'), out[-1000:]))
+            for velho, g in guardados:   # devolve a versão anterior ao lugar
+                if not Path(velho).exists():
+                    shutil.move(str(g), velho)
+            tudo_ok = False
+            continue
+        for velho, g in guardados:
+            print('   versão anterior guardada: %s' % g)
+        qa = re.search(r'QA .*?: (\d+) quadros, (\d+) palavras, faltando (\d+), atrasadas (\d+), fora da área segura (\d+)', out)
+        detalhes = [l.strip() for l in out.split('\n') if re.match(r'^\s*(FALTA|ATRASO|FORA DA ÁREA SEGURA)', l) or 'AVISO' in l or 'não bate' in l]
+        dur, resumo, problemas = conferir(plano['out'])
+        if not qa:
+            problemas.append('a checagem quadro a quadro não rodou')
+        elif any(int(x) for x in qa.groups()[2:]):
+            problemas.append('checagem: faltando %s, atrasadas %s, fora da área segura %s' % qa.groups()[2:])
+        problemas += [d for d in detalhes if 'AVISO' in d or 'não bate' in d]
+        f = folha_final(pr, key, plano['out'], dur)
+        ok = not problemas
+        tudo_ok = tudo_ok and ok
+        mb = pr.T / 'base' / (key + '.json')
+        entregas[key] = {'out': plano['out'], 'ok': ok, 'problemas': problemas,
+                         'base': jload(mb).get('feito') if mb.is_file() else None, 'plano': assinatura(plano)}
+        jsave(reg, entregas)
+        print('\n%s %s — %s' % ('PRONTO ' if ok else 'REVISAR', key, plano['out']))
+        print('   %s' % resumo)
+        print('   checagem quadro a quadro: %s' % ('%s quadros, %s palavras, faltando %s, atrasadas %s, fora da área segura %s' % qa.groups() if qa else 'não rodou'))
+        print('   render em %.0f s (%.1fx o tempo do vídeo), %d Chromes' % (seg, seg / max(dur, 0.1), a.workers))
+        for p in problemas:
+            print('   PROBLEMA: %s' % p)
+        for d in detalhes[:25]:
+            if 'AVISO' not in d and 'não bate' not in d:
+                print('     ' + d)
+        if f:
+            print('   folha para conferir (18 quadros, 6 por linha): %s' % f)
+        if ok and not a.manter_quadros:
+            shutil.rmtree(pr.T / 'quadros' / key, ignore_errors=True)
+    for lixo in glob.glob(str(pr.T / 'quadros' / 'chrome-prof*')):
+        shutil.rmtree(lixo, ignore_errors=True)
+    if not tudo_ok:
+        print('\nHá cortes para revisar: FALTA/ATRASO/FORA se resolvem no edicao.json (texto que não bate com a fala, destaques colados); rode de novo só esses cortes. Só entregar com tudo zerado.')
+        sys.exit(2)
+    print('\nTudo zerado. Olhe a(s) folha(s) final(is) antes de entregar; depois escreva o LEIA-ME.md do projeto.')
+
+
+def cmd_folha(a):
+    """Folha de contato sob medida, da base ou do final: mais quadros, um trecho só, ou um recorte ampliado
+    (ex.: a região de uma TV ao fundo, para ver se dá para ler o que está nela)."""
+    pr = Proj(a.projeto)
+    entregas = jload(pr.T / 'entregas.json') if (pr.T / 'entregas.json').is_file() else {}
+    for key in pr.keys(a.keys):
+        if a.de == 'final':
+            ent = entregas.get(key)
+            arq = Path(ent['out'] if isinstance(ent, dict) else ent) if ent else None
+        else:
+            arq = pr.T / 'base' / (key + '.mp4')
+        if not arq or not arq.is_file():
+            print('[%s] sem vídeo %s ainda' % (key, 'final' if a.de == 'final' else 'da base'))
+            continue
+        dur = float(run(['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', str(arq)]).stdout.strip())
+        t0 = max(0.0, a.inicio or 0.0)
+        t1 = min(dur, a.fim or dur)
+        if t1 <= t0:
+            die('trecho vazio: --inicio %.1f --fim %.1f (o vídeo tem %.1f s)' % (t0, t1, dur))
+        n = a.n or max(12, min(36, int(round((t1 - t0) / 1.5))))
+        rec, w, cols = '', 360, 6
+        if a.recorte:
+            try:
+                x0, y0, x1, y1 = [float(v) for v in a.recorte.split(',')]
+                assert 0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1
+            except (ValueError, AssertionError):
+                die('--recorte é "x0,y0,x1,y1" em frações do quadro, ex.: 0.6,0,1,0.5 (metade direita de cima)')
+            rec, w, cols = ',crop=iw*%.4f:ih*%.4f:iw*%.4f:ih*%.4f' % (x1 - x0, y1 - y0, x0, y0), 540, 4
+        saida = pr.T / 'qa' / ('%s-folha-%s%s.jpg' % (key, a.de, '-recorte' if a.recorte else ''))
+        run(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-ss', '%.3f' % t0, '-t', '%.3f' % (t1 - t0), '-i', str(arq), '-vf',
+             'fps=%.5f%s,scale=%d:-2,tile=%dx%d:padding=4:color=0x202020' % (n / (t1 - t0), rec, w, cols, int(math.ceil(n / float(cols)))),
+             '-frames:v', '1', '-q:v', '3', str(saida)])
+        print('[%s] folha %s: %d quadros de %.1f a %.1f s (um a cada %.1f s), %d por linha%s — %s' % (
+            key, a.de, n, t0, t1, (t1 - t0) / n, cols, ', recorte ' + a.recorte if a.recorte else '', saida))
+
+
+# ---------------------------------------------------------------- estado / limpar
+def cmd_estado(a):
+    pr = Proj(a.projeto)
+    print('PROJETO: %s  (perfil %s, criado em %s)' % (pr.P, pr.pj.get('perfil'), pr.pj.get('criado')))
+    for fid, f in pr.pj['fontes'].items():
+        v = f['video']
+        print('fonte %s: %s — %dx%d, %s, áudio: %s' % (fid, f['source'], v['width'], v['height'], mmss(v['duration']), f.get('audio', '?')))
+    if not (pr.T / 'picks.json').is_file():
+        print('sem cortes ainda (falta cortes.json + "amarelo.py cortar").')
+        return
+    eds = jload(pr.T / 'edicao.json') if (pr.T / 'edicao.json').is_file() else []
+    eds = {e['key']: e for e in eds}
+    entregas = jload(pr.T / 'entregas.json') if (pr.T / 'entregas.json').is_file() else {}
+    for pk in pr.picks():
+        key = pk['key']
+        ent = entregas.get(key)
+        if isinstance(ent, str):
+            ent = {'out': ent, 'ok': True}
+        final = Path(ent['out']) if ent else None
+        tem_final = bool(final and final.is_file())
+        chk = pr.T / 'qa' / (key + '-checagem.txt')
+        tem_base = base_ok(pr, key)
+        if not tem_final:
+            sit = 'SEM FINAL'
+        elif not ent.get('ok'):
+            sit = 'REVISAR'
+        elif not tem_base or (ent.get('base') and jload(pr.T / 'base' / (key + '.json')).get('feito') != ent['base']):
+            sit = 'DESATUALIZADO (o corte ou a base mudou depois do render: rode finalizar de novo)'
+        elif key in eds and ent.get('plano') and assinatura(montar_plano(pr, eds[key], pk)[0]) != ent['plano']:
+            sit = 'DESATUALIZADO (a edição mudou depois do render: rode finalizar de novo)'
+        else:
+            sit = 'PRONTO'
+        print('- %s "%s": %s — %.1f s, fonte %s %s | base %s | edição %s | final %s | checagem: %s' % (
+            key, pk['title'], sit, pk['duration'], pk.get('fonte', ''), faixas_fonte(pk),
+            'ok' if tem_base else ('rodando' if base_rodando(pr, key) else 'falta'),
+            'ok' if key in eds else 'falta',
+            final.name if tem_final else 'falta',
+            chk.read_text(encoding='utf-8').split('\n')[0] if chk.is_file() else '—'))
+        for x in (ent or {}).get('problemas') or []:
+            print('     PROBLEMA: %s' % x)
+        mb = pr.T / 'base' / (key + '.json')
+        if tem_base and mb.is_file():
+            te = texto_enquadramento(jload(mb).get('enquadramento'))
+            if te:
+                print('     %s' % te)
+    print('ocupando: _trabalho %.0f MB (quadros %.0f MB, bases %.0f MB)' % (tamanho(pr.T) / 1e6, tamanho(pr.T / 'quadros') / 1e6, tamanho(pr.T / 'base') / 1e6))
+
+
+def cmd_limpar(a):
+    pr = Proj(a.projeto)
+    alvos = [pr.T / 'quadros'] + [Path(x) for x in glob.glob(str(pr.T / 'base' / 'work-*'))]
+    if a.tudo:
+        alvos += [Path(x) for x in glob.glob(str(pr.T / 'base' / '*.mp4'))] + [Path(x) for x in glob.glob(str(pr.T / 'base' / '*.json'))]
+        alvos += [Path(x) for x in glob.glob(str(pr.T / 'audio-fonte-*.wav'))] + [Path(x) for x in glob.glob(str(pr.T / 'audio-*.mp3'))]
+        alvos += [pr.T / 'anteriores']
+    livre = 0
+    for x in alvos:
+        if not x.exists():
+            continue
+        livre += tamanho(x)
+        if x.is_dir():
+            shutil.rmtree(x, ignore_errors=True)
+        else:
+            x.unlink()
+    print('limpeza%s: %.0f MB liberados em %s. Ficam: transcrição, cortes, picks, edição, planos e folhas de conferência%s.' % (
+        ' completa' if a.tudo else '', livre / 1e6, pr.T, '' if a.tudo else ', bases e áudios (para ajustes)'))
+    print('espaço livre no disco do projeto: %.1f GB' % (shutil.disk_usage(str(pr.P)).free / 1e9))
+
+
+# ---------------------------------------------------------------- linha de comando
+def main():
+    ap = argparse.ArgumentParser(description='Editor Amarelo: reels no estilo amarelo.')
+    sub = ap.add_subparsers(dest='cmd')
+
+    def novo(nome, fn, ajuda):
+        p = sub.add_parser(nome, help=ajuda)
+        p.set_defaults(fn=fn)
+        if nome != 'iniciar':
+            p.add_argument('-p', '--projeto', required=True)
+        return p
+
+    p = novo('iniciar', cmd_iniciar, 'cria o projeto: áudio, transcrição e texto')
+    p.add_argument('videos', nargs='+')
+    p.add_argument('-p', '--projeto', help='pasta do projeto (padrão: pasta de entregas do perfil ou ao lado do vídeo)')
+    p.add_argument('--perfil', help='cliente | padrao')
+    p.add_argument('--nome', help='nome curto do projeto')
+    p.add_argument('--canal', choices=['esquerdo', 'direito', 'ambos'], help='força o canal do áudio')
+    p.add_argument('--retranscrever', action='store_true')
+    p = novo('palavras', cmd_palavras, 'palavras da fonte com tempo')
+    p.add_argument('inicio', type=float)
+    p.add_argument('fim', type=float)
+    p.add_argument('--fonte')
+    novo('cortar', cmd_cortar, 'cortes.json -> picks.json + falas')
+    p = novo('falas', cmd_falas, 'falas do corte no tempo do corte')
+    p.add_argument('keys', nargs='*')
+    p.add_argument('--palavras', action='store_true', help='uma por uma, com tempo')
+    p = novo('base', cmd_base, 'base 9:16 no Pad Cut + quadros')
+    p.add_argument('keys', nargs='*')
+    p.add_argument('--refazer', action='store_true')
+    p.add_argument('--paralelo', type=int, default=2)
+    p.add_argument('--rosto-h-min', type=float, help='ignora rostos menores que isto (fração da altura), ex. 0.18')
+    p.add_argument('--rosto-cx-min', type=float)
+    p.add_argument('--rosto-cx-max', type=float, help='ignora rostos à direita disto (0–1), ex. 0.68')
+    p.add_argument('--sem-filtro-rosto', action='store_true')
+    p = novo('_base', cmd__base, argparse.SUPPRESS)
+    p.add_argument('keys', nargs=1)
+    p = novo('previa', cmd_previa, 'planos + conferência dos textos + folha de prévia')
+    p.add_argument('keys', nargs='*')
+    p = novo('finalizar', cmd_finalizar, 'render + checagem + conferência')
+    p.add_argument('keys', nargs='*')
+    p.add_argument('--workers', type=int, default=WORKERS)
+    p.add_argument('--manter-quadros', action='store_true')
+    novo('estado', cmd_estado, 'situação do projeto')
+    p = novo('folha', cmd_folha, 'folha de contato sob medida (mais quadros, trecho ou recorte ampliado)')
+    p.add_argument('keys', nargs='*')
+    p.add_argument('--de', choices=['base', 'final'], default='base')
+    p.add_argument('--n', type=int, help='quantos quadros (padrão: um a cada 1,5 s, de 12 a 36)')
+    p.add_argument('--inicio', type=float)
+    p.add_argument('--fim', type=float)
+    p.add_argument('--recorte', help='x0,y0,x1,y1 em frações do quadro; amplia só essa região')
+    p = novo('limpar', cmd_limpar, 'apaga o cache de quadros')
+    p.add_argument('--tudo', action='store_true', help='apaga também bases, áudios e versões anteriores (só depois da aprovação)')
+    a = ap.parse_args()
+    if not getattr(a, 'fn', None):
+        ap.print_help()
+        sys.exit(1)
+    a.fn(a)
+
+
+if __name__ == '__main__':
+    main()
