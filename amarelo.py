@@ -1,19 +1,23 @@
-#!/usr/bin/python3
+#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Editor Amarelo — ferramenta do agente que edita reels no estilo amarelo (02/12/2026).
+"""Editor Amarelo — ferramenta do agente que edita reels no estilo amarelo.
 
-  amarelo.py iniciar <video> [...] [--perfil cliente] [-p PROJETO]  cria o projeto: áudio, transcrição, texto
-  amarelo.py palavras -p P INICIO FIM [--fonte ID]                  palavras da fonte com tempo (para escolher trechos)
-  amarelo.py cortar -p P                                            cortes.json -> picks.json; mostra as falas no tempo do corte
-  amarelo.py base -p P [key ...]                                    base 9:16 no Pad Cut + quadros (pode rodar em segundo plano)
-  amarelo.py falas -p P [key ...] [--palavras]                      falas do corte, no tempo do corte
-  amarelo.py previa -p P [key ...]                                  edicao.json -> planos; confere os textos; folha de prévia
-  amarelo.py finalizar -p P [key ...]                               render + checagem quadro a quadro + conferência do arquivo
-  amarelo.py estado -p P                                            situação do projeto
-  amarelo.py limpar -p P [--tudo]                                   apaga o cache de quadros (--tudo: bases e áudios também)
+  amarelo iniciar <video> [...] [--perfil NOME] [-p PROJETO]  cria o projeto: áudio, transcrição, texto
+  amarelo palavras -p P INICIO FIM [--fonte ID]                palavras da fonte com tempo (para escolher trechos)
+  amarelo cortar -p P                                          cortes.json -> picks.json; mostra as falas no tempo do corte
+  amarelo base -p P [key ...]                                  base 9:16 com close no rosto + quadros (pode rodar em segundo plano)
+  amarelo falas -p P [key ...] [--palavras]                    falas do corte, no tempo do corte
+  amarelo previa -p P [key ...]                                edicao.json -> planos; confere os textos; folha de prévia
+  amarelo finalizar -p P [key ...]                             render + checagem quadro a quadro + conferência do arquivo
+  amarelo estado -p P                                          situação do projeto
+  amarelo folha -p P key [...]                                 folha de contato sob medida
+  amarelo limpar -p P [--tudo]                                 apaga o cache de quadros (--tudo: bases e áudios também)
+  amarelo configurar --deepgram CHAVE                          guarda a chave da transcrição
+  amarelo diagnostico [--teste]                                confere a instalação (--teste: edita um vídeo de teste inteiro)
+  amarelo onde                                                 pastas, perfis disponíveis, manual e aprendizados
 
-Formatos de cortes.json e edicao.json, regras e fluxo: LEIA-ME.md nesta pasta.
-Roda no Python do sistema (3.9); só a base usa o Python do Pad Cut AI.
+Formatos de cortes.json e edicao.json, regras e fluxo: MANUAL.md nesta pasta.
+Roda em macOS e Windows, com Python 3.9 ou mais novo. Só a base 9:16 precisa de OpenCV e numpy.
 """
 import argparse
 import datetime
@@ -24,8 +28,10 @@ import math
 import os
 import re
 import shutil
+import platform
 import subprocess
 import sys
+import tempfile
 import time
 import unicodedata
 import urllib.error
@@ -34,16 +40,11 @@ from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 from pathlib import Path
 
+VERSAO = '1.0.0'
 TK = Path(__file__).resolve().parent
-IA = Path('/Users/voce/Documents/IA')
-ENV_LOCAL = IA / '.env.local'
-PADCUT = IA / 'projetos/pad-cut-ai'
-PADCUT_PY = PADCUT / '.venv/bin/python'
-MOTORES = ['/Volumes/SSD/projeto/05-estilos/motor']
-SFX_DIRS = ['/Volumes/SSD/sons', '/Volumes/SSD2/sons']
-CHROMES = str(IA / 'ferramentas/video/chrome-render/browsers/chrome-headless-shell/*/chrome-headless-shell-mac-arm64/chrome-headless-shell')
-CONSUMO = IA / 'consumo-api'
-WORKERS = int(os.environ.get('WORKERS', '5'))          # Chromes em paralelo no render
+# Pasta do usuário: config.json (chave da transcrição, caminhos das ferramentas), perfis próprios e aprendizados.md.
+CASA = Path(os.environ.get('EDITOR_AMARELO_CASA') or (Path.home() / '.editor-amarelo'))
+WINDOWS = os.name == 'nt'
 SILENCIO_PADRAO = 0.8                                   # pausa entre palavras maior que isto é encurtada (s)
 DEEPGRAM_USD_MIN = 0.0043                               # tabela nova-3 pré-gravado, deepgram.com/pricing, consultada em 02/12/2026
 PAUSA_PRETA = 0.75
@@ -57,18 +58,139 @@ def die(msg):
 
 
 def jload(p):
-    return json.loads(Path(p).read_text(encoding='utf-8'))
+    return json.loads(Path(p).read_text(encoding='utf-8-sig'))   # -sig: aceita o BOM que o Bloco de Notas põe
 
 
 def jsave(p, o):
     Path(p).write_text(json.dumps(o, ensure_ascii=False, indent=1), encoding='utf-8')
 
 
+def _ler_config():
+    """config.json da pasta do usuário; local.json ao lado da ferramenta (cópia de desenvolvimento) vale por cima."""
+    cfg = {}
+    for f in (CASA / 'config.json', TK / 'local.json'):
+        if f.is_file():
+            try:
+                cfg.update(json.loads(f.read_text(encoding='utf-8-sig')))
+            except ValueError as e:
+                die('%s não é um JSON válido: %s' % (f, e))
+    return cfg
+
+
+CFG = _ler_config()
+WORKERS = int(os.environ.get('WORKERS') or CFG.get('workers') or min(5, max(2, (os.cpu_count() or 4) // 2)))   # Chromes em paralelo no render
+_EXE = {}
+
+
+def achar_exe(nome):
+    """Caminho de ffmpeg, ffprobe, node ou chrome (o Chrome de render), ou None. Ordem: variável de ambiente
+    AMARELO_<NOME>, config (caminho relativo parte da pasta do usuário; aceita *: vale o último em ordem alfabética)
+    e, menos para o Chrome, o PATH."""
+    if nome not in _EXE:
+        v = os.environ.get('AMARELO_' + nome.upper()) or CFG.get(nome)
+        achado = None
+        if v:
+            v = os.path.expanduser(str(v))
+            if not os.path.isabs(v):   # caminho relativo no config: parte da pasta do usuário
+                v = str(CASA / v)
+            c = sorted(glob.glob(v))[-1:] if '*' in v else [v]
+            if c and Path(c[0]).is_file():
+                achado = c[0]
+        if not achado and nome != 'chrome':
+            achado = shutil.which(nome)
+        _EXE[nome] = achado
+    return _EXE[nome]
+
+
+def exe(nome):
+    p = achar_exe(nome)
+    if not p:
+        die('%s não encontrado. Rode o instalador do Editor Amarelo de novo; "amarelo diagnostico" mostra o que falta.'
+            % ('o Chrome de render' if nome == 'chrome' else nome))
+    return p
+
+
 def run(args, check=True, **k):
-    r = subprocess.run([str(x) for x in args], capture_output=True, text=True, encoding='utf-8', errors='replace', **k)
+    args = [str(x) for x in args]
+    if args[0] in ('ffmpeg', 'ffprobe'):
+        args[0] = exe(args[0])
+    r = subprocess.run(args, capture_output=True, text=True, encoding='utf-8', errors='replace', **k)
     if check and r.returncode != 0:
-        die('comando falhou: ' + ' '.join(str(x) for x in args[:6]) + ' …\n' + (r.stderr or r.stdout)[-1500:])
+        die('comando falhou: ' + ' '.join(args[:6]) + ' …\n' + (r.stderr or r.stdout)[-1500:])
     return r
+
+
+def pid_vivo(pid):
+    """O processo com este número ainda existe? (No Windows, os.kill(pid, 0) encerraria o processo.)"""
+    if pid <= 0:
+        return False
+    if pid == os.getpid():
+        return True
+    if WINDOWS:
+        import ctypes
+        k = ctypes.windll.kernel32
+        k.OpenProcess.restype = ctypes.c_void_p
+        k.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        k.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+        k.CloseHandle.argtypes = [ctypes.c_void_p]
+        h = k.OpenProcess(0x1000, 0, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return False
+        try:
+            codigo = ctypes.c_uint32()
+            return bool(k.GetExitCodeProcess(h, ctypes.byref(codigo))) and codigo.value == 259   # STILL_ACTIVE
+        finally:
+            k.CloseHandle(h)
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def trava_viva(arq):
+    """Arquivo de trava com o número do processo dentro: vale enquanto esse processo existir."""
+    try:
+        return pid_vivo(int(Path(arq).read_text(encoding='utf-8').strip()))
+    except (ValueError, OSError):
+        return False
+
+
+def renomear(de, para, tentativas=40):
+    """Path.rename com novas tentativas curtas: no Windows a troca falha enquanto antivírus ou indexador ainda
+    estão com algum arquivo da pasta aberto, e também quando o destino (uma pasta) sobrou de antes."""
+    for n in range(tentativas):
+        try:
+            Path(de).rename(para)
+            return
+        except FileExistsError:
+            if n == tentativas - 1:
+                raise
+            shutil.rmtree(str(para), ignore_errors=True)
+            time.sleep(0.1)
+        except PermissionError:
+            if not WINDOWS or n == tentativas - 1:
+                raise
+            time.sleep(0.1)
+
+
+def substituir(de, para, tentativas=40):
+    """Põe o arquivo "de" no lugar de "para" (apagando o que houver lá), com novas tentativas no Windows."""
+    for n in range(tentativas):
+        try:
+            os.replace(str(de), str(para))
+            return
+        except PermissionError:
+            if not WINDOWS or n == tentativas - 1:
+                raise
+            time.sleep(0.25)
+
+
+def em_uso(arq, e):
+    die('não consegui mexer em "%s" (%s). Se o vídeo está aberto num player ou numa pré-visualização, feche e rode de novo.'
+        % (arq, e.strerror or e))
 
 
 def slug(s):
@@ -83,7 +205,7 @@ def nrm(s):
 
 def nrm_motor(s):
     """Mesma normalização do motor (render.mjs): minúsculas, sem acento, só a-z 0-9 $."""
-    x = ''.join(c for c in unicodedata.normalize('NFD', str(s).lower()) if not ('\u0300' <= c <= '\u036f'))
+    x = ''.join(c for c in unicodedata.normalize('NFD', str(s).lower()) if not ('̀' <= c <= 'ͯ'))
     return re.sub(r'[^a-z0-9$]', '', x)
 
 
@@ -108,6 +230,30 @@ def sem_appledouble(d):
             pass
 
 
+def apagar_pasta(d):
+    """Apaga uma pasta inteira e diz se ela sumiu. Em disco exFAT o macOS lista os nomes com acento numa forma (NFD)
+    pela qual o apagar não acha o arquivo, e os ._ somem junto com o arquivo que acompanham: por isso a segunda
+    passada e a tentativa pelas duas formas do nome."""
+    d = str(d)
+    shutil.rmtree(d, ignore_errors=True)
+    shutil.rmtree(d, ignore_errors=True)
+    if not os.path.exists(d):
+        return True
+    for raiz, pastas, arqs in os.walk(d, topdown=False):
+        for nome, apaga in [(n, os.remove) for n in arqs] + [(n, os.rmdir) for n in pastas]:
+            for forma in dict.fromkeys((nome, unicodedata.normalize('NFC', nome), unicodedata.normalize('NFD', nome))):
+                try:
+                    apaga(os.path.join(raiz, forma))
+                    break
+                except OSError:
+                    continue
+    try:
+        os.rmdir(d)
+    except OSError:
+        pass
+    return not os.path.exists(d)
+
+
 def tamanho(p):
     p = Path(p)
     if p.is_file():
@@ -116,29 +262,73 @@ def tamanho(p):
 
 
 def motor():
-    for m in [os.environ.get('MOTOR_AMARELO')] + MOTORES:
-        if m and Path(m, 'render.mjs').is_file():
-            return Path(m)
-    die('motor do estilo amarelo não encontrado. O SSD está conectado? (' + MOTORES[0] + ')')
+    m = Path(os.environ.get('MOTOR_AMARELO') or CFG.get('motor') or (TK / 'motor'))
+    if not (m / 'render.mjs').is_file():
+        die('motor do estilo amarelo não encontrado em %s%s' % (m, ' (o disco está conectado?)' if CFG.get('motor') else ''))
+    return m
 
 
-def sfx_dir():
-    for d in SFX_DIRS:
-        if Path(d, '450 cinematic sound effects').is_dir():
-            return d
-    print('AVISO: biblioteca de SFX não encontrada; o vídeo sai sem efeitos sonoros.')
+_SFX = []
+
+
+def sfx():
+    """(pasta, tabela) dos efeitos sonoros do estilo. Padrão: a pasta sfx/ que vem com a ferramenta. No config,
+    "sfx": {"dirs": [pastas candidatas], "prova": "subpasta que tem de existir", "lib": tabela} aponta outra
+    biblioteca; sem "lib" vale a tabela escrita no motor."""
+    if not _SFX:
+        c, achou = CFG.get('sfx'), (None, None)
+        if c:
+            for d in (c.get('dirs') or [c.get('dir')]):
+                if d and Path(d).is_dir() and (not c.get('prova') or Path(d, c['prova']).exists()):
+                    achou = (str(d), c.get('lib'))
+                    break
+        elif (TK / 'sfx' / 'sfx.json').is_file():
+            achou = (str(TK / 'sfx'), jload(TK / 'sfx' / 'sfx.json'))
+        if not achou[0]:
+            print('AVISO: biblioteca de efeitos sonoros não encontrada; o vídeo sai sem efeitos sonoros.')
+        _SFX.append(achou)
+    return _SFX[0]
+
+
+def perfil_arquivo(nome):
+    """Perfis do usuário (na pasta dele) valem antes dos que vêm com a ferramenta."""
+    for d in (CASA / 'perfis', TK / 'perfis'):
+        if (d / (str(nome) + '.json')).is_file():
+            return d / (str(nome) + '.json')
     return None
 
 
-def chrome():
-    c = sorted(glob.glob(CHROMES))
-    if not c:
-        die('chrome-headless-shell não encontrado em ' + CHROMES)
-    return c[-1]
+def carregar_perfil(nome):
+    f = perfil_arquivo(nome)
+    if not f:
+        die('perfil "%s" não existe (procurei em %s e em %s)' % (nome, CASA / 'perfis', TK / 'perfis'))
+    p = jload(f)
+    p['_raiz'] = str(f.parent.parent)   # caminhos relativos do perfil (LUT) partem daqui
+    return p
 
 
-def node():
-    return shutil.which('node') or '/usr/local/bin/node'
+def chave_deepgram():
+    k = os.environ.get('DEEPGRAM_API_KEY') or CFG.get('deepgram_api_key')
+    arq = CFG.get('env_file')
+    if not k and arq and Path(arq).is_file():
+        for ln in Path(arq).read_text(encoding='utf-8').splitlines():
+            if ln.startswith('DEEPGRAM_API_KEY='):
+                k = ln.split('=', 1)[1].strip().strip('"').strip("'")
+    if not k:
+        die('falta a chave do Deepgram, que faz a transcrição. Crie uma em https://console.deepgram.com (API Keys) '
+            'e guarde com: amarelo configurar --deepgram SUA_CHAVE')
+    return k
+
+
+def contexto_ssl():
+    """Certificados do pacote certifi quando ele existe: o Python instalado pelo site python.org no Mac não acha os
+    do sistema sozinho."""
+    try:
+        import ssl
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:   # noqa: BLE001 - sem certifi, vale o padrão do sistema
+        return None
 
 
 class Proj:
@@ -150,7 +340,9 @@ class Proj:
         if not (self.T / 'projeto.json').is_file():
             die('não é um projeto do Editor Amarelo (sem _trabalho/projeto.json): %s' % self.P)
         self.pj = jload(self.T / 'projeto.json')
-        self.perfil = jload(TK / 'perfis' / (self.pj.get('perfil', 'padrao') + '.json'))
+        for d in ('base', 'planos', 'qa'):   # o iniciar já cria; aqui é para o caso de alguém ter apagado uma delas
+            (self.T / d).mkdir(exist_ok=True)
+        self.perfil = carregar_perfil(self.pj.get('perfil', 'padrao'))
         self._w = {}
         self._picks = None
 
@@ -177,7 +369,7 @@ class Proj:
         if self._picks is None:
             f = self.T / 'picks.json'
             if not f.is_file():
-                die('ainda não há picks.json; escreva _trabalho/cortes.json e rode: amarelo.py cortar -p ...')
+                die('ainda não há picks.json; escreva _trabalho/cortes.json e rode: amarelo cortar -p ...')
             self._picks = jload(f)
         return self._picks
 
@@ -200,9 +392,9 @@ class Proj:
         l = self.pj.get('lut') or self.perfil.get('lut')
         if not l:
             return None
-        f = Path(l['file'])
-        if not f.is_absolute():
-            f = TK / f
+        f = Path(l['file']).expanduser()
+        if not f.is_absolute():   # relativo: à pasta de onde veio o perfil; senão, à da ferramenta
+            f = next((b / f for b in (Path(self.perfil.get('_raiz', TK)), TK) if (b / f).is_file()), TK / f)
         if not f.is_file():
             die('LUT não encontrado: %s' % f)
         return {'file': str(f), 'opacidade': float(l.get('opacidade', 1))}
@@ -241,7 +433,7 @@ def probe(v):
 
 
 def rms_canais(v, dur, canais):
-    """Volume (RMS, dB) de cada canal num trecho do meio. A câmera da sala de gravação grava a lapela só no canal esquerdo."""
+    """Volume (RMS, dB) de cada canal num trecho do meio (há câmera que grava a lapela num canal só)."""
     if canais < 2:
         return None
     t = min(180.0, dur)
@@ -267,22 +459,19 @@ def escolher_canal(rms, forcar):
     return 'anull', 'voz nos dois canais (E %.0f dB, D %.0f dB)' % (e, d)
 
 
-def deepgram(mp3, saida):
-    chave = None
-    for ln in ENV_LOCAL.read_text(encoding='utf-8').splitlines():
-        if ln.startswith('DEEPGRAM_API_KEY='):
-            chave = ln.split('=', 1)[1].strip().strip('"').strip("'")
-    if not chave:
-        die('DEEPGRAM_API_KEY não está em %s' % ENV_LOCAL)
-    url = ('https://api.deepgram.com/v1/listen?model=nova-3&language=pt-BR&punctuate=true&smart_format=true'
-           '&diarize=true&utterances=true&paragraphs=true&numerals=true')
+def deepgram(mp3, saida, idioma='pt-BR'):
+    chave = chave_deepgram()
+    url = ('https://api.deepgram.com/v1/listen?model=nova-3&language=%s&punctuate=true&smart_format=true'
+           '&diarize=true&utterances=true&paragraphs=true&numerals=true' % idioma)
     req = urllib.request.Request(url, data=Path(mp3).read_bytes(), method='POST',
                                  headers={'Authorization': 'Token ' + chave, 'Content-Type': 'audio/mpeg'})
     try:
-        with urllib.request.urlopen(req, timeout=1800) as r:
+        with urllib.request.urlopen(req, timeout=1800, context=contexto_ssl()) as r:
             data = json.loads(r.read())
     except urllib.error.HTTPError as e:
-        die('Deepgram respondeu %s (402 = sem crédito): %s' % (e.code, e.read().decode('utf-8', 'replace')[:300]))
+        die('Deepgram respondeu %s (401 = chave inválida, 402 = sem crédito): %s' % (e.code, e.read().decode('utf-8', 'replace')[:300]))
+    except (urllib.error.URLError, OSError) as e:
+        die('não consegui falar com o Deepgram (internet? certificados?): %s' % (e,))
     Path(saida).write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
     return data
 
@@ -290,16 +479,20 @@ def deepgram(mp3, saida):
 def registrar_consumo(P, arquivo, data):
     md = data.get('metadata', {})
     minutos = float(md.get('duration') or 0) / 60
-    CONSUMO.mkdir(exist_ok=True)
-    f = CONSUMO / ('%s-editor-amarelo-%s.md' % (datetime.date.today().isoformat(), slug(P.name)[:50]))
+    if CFG.get('consumo_dir'):   # registro central de consumo, quando o dono tem um
+        d = Path(CFG['consumo_dir']).expanduser()
+        d.mkdir(parents=True, exist_ok=True)
+        f = d / ('%s-editor-amarelo-%s.md' % (datetime.date.today().isoformat(), slug(P.name)[:50]))
+    else:
+        f = P / '_trabalho' / 'consumo-transcricao.md'
     novo = not f.is_file()
     with open(f, 'a', encoding='utf-8') as fh:
         if novo:
-            fh.write('# Editor Amarelo — %s\n\n- Projeto: `%s`\n- Locais, sem custo: Pad Cut AI (base), motor do estilo, ffmpeg.\n' % (P.name, P))
+            fh.write('# Editor Amarelo — %s\n\n- Projeto: `%s`\n- No computador, sem custo: base 9:16, motor do estilo, ffmpeg.\n' % (P.name, P))
         fh.write('- %s (BRT) — Deepgram nova-3 (pt-BR, pré-gravado): %.1f min de áudio (%s), request_id %s. '
                  'Custo estimado US$ %.3f (tabela ~US$ %.4f/min, deepgram.com/pricing, consultada em 02/12/2026; saldo não consultado).\n'
                  % (datetime.datetime.now().strftime('%d/%m/%Y %H:%M'), minutos, arquivo, md.get('request_id', '?'), minutos * DEEPGRAM_USD_MIN, DEEPGRAM_USD_MIN))
-    return minutos, minutos * DEEPGRAM_USD_MIN
+    return minutos, minutos * DEEPGRAM_USD_MIN, f
 
 
 def escrever_texto(data, txt):
@@ -320,15 +513,16 @@ def cmd_iniciar(a):
             die('vídeo não encontrado: %s' % p)
         videos.append(p)
     hoje = datetime.date.today().isoformat()
-    perfil_nome = a.perfil or 'padrao'
-    if not (TK / 'perfis' / (perfil_nome + '.json')).is_file():
-        die('perfil "%s" não existe em %s' % (perfil_nome, TK / 'perfis'))
-    perfil = jload(TK / 'perfis' / (perfil_nome + '.json'))
+    perfil_nome = a.perfil or CFG.get('perfil_padrao') or 'padrao'
+    perfil = carregar_perfil(perfil_nome)
     if a.projeto:
         P = Path(a.projeto).expanduser().resolve()
     else:
         raiz = Path(perfil['entregas']) if perfil.get('entregas') and Path(perfil['entregas']).is_dir() else videos[0].parent
         P = raiz / ('%s-reels-amarelo-%s' % (hoje, slug(a.nome or videos[0].stem)))
+    if WINDOWS and len(str(P)) > 150:
+        print('AVISO: a pasta do projeto tem %d letras no caminho; o Windows costuma falhar acima de 260 e os arquivos de '
+              'trabalho somam umas 100. Se algo disser "arquivo não encontrado", use uma pasta mais curta (-p "C:\\Videos\\projeto").' % len(str(P)))
     T = P / '_trabalho'
     for d in ('base', 'planos', 'qa'):
         (T / d).mkdir(parents=True, exist_ok=True)
@@ -336,9 +530,13 @@ def cmd_iniciar(a):
     pj = jload(pjf) if pjf.is_file() else {'criado': hoje, 'perfil': perfil_nome, 'fontes': {}}
     if a.perfil:
         pj['perfil'] = a.perfil
-    perfil = jload(TK / 'perfis' / (pj['perfil'] + '.json'))
+    perfil = carregar_perfil(pj['perfil'])
     print('PROJETO: %s' % P)
     print('perfil: %s%s' % (pj['perfil'], ' (LUT %s a %d%%)' % (Path(perfil['lut']['file']).name, round(100 * perfil['lut'].get('opacidade', 1))) if perfil.get('lut') else ''))
+    if perfil.get('regras'):
+        print('REGRAS DESTE PERFIL (valem como regra do dono do vídeo):')
+        for regra in perfil['regras']:
+            print('  - ' + regra)
     for v in videos:
         fid = slug(v.stem)
         while fid in pj['fontes'] and pj['fontes'][fid]['source'] != str(v):
@@ -358,9 +556,9 @@ def cmd_iniciar(a):
         if tj.is_file() and not a.retranscrever:
             data, custo = jload(tj), 'reaproveitada (sem custo)'
         else:
-            data = deepgram(mp3, tj)
-            minutos, usd = registrar_consumo(P, v.name, data)
-            custo = 'Deepgram nova-3, %.1f min, ~US$ %.3f (estimado)' % (minutos, usd)
+            data = deepgram(mp3, tj, perfil.get('idioma', 'pt-BR'))
+            minutos, usd, registro = registrar_consumo(P, v.name, data)
+            custo = 'Deepgram nova-3, %.1f min, ~US$ %.3f (estimado; registrado em %s)' % (minutos, usd, registro)
         nfalas, por_falante = escrever_texto(data, T / ('transcricao-%s.txt' % fid))
         jsave(pjf, pj)
         npal = len(data['results']['channels'][0]['alternatives'][0]['words'])
@@ -371,7 +569,7 @@ def cmd_iniciar(a):
         print('  transcrição: %s — %d palavras, %d falas, tempo por falante (s): %s' % (custo, npal, nfalas, por_falante))
         print('  texto para ler: %s' % (T / ('transcricao-%s.txt' % fid)))
         print('  (%.0f s)' % (time.time() - t0))
-    print('\nPróximo passo: ler o texto, escrever %s e rodar: amarelo.py cortar -p "%s"' % (T / 'cortes.json', P))
+    print('\nPróximo passo: ler o texto, escrever %s e rodar: amarelo cortar -p "%s"' % (T / 'cortes.json', P))
 
 
 # ---------------------------------------------------------------- palavras da fonte
@@ -405,7 +603,7 @@ def achar(W, frase, lo, hi, perto=None, ultimo=False, key='', minimo=0):
     if not hits:
         perto_txt = ' '.join(w.get('punctuated_word', w['word']) for w in W if lo <= w['start'] <= min(hi, lo + 25))
         die('[%s] não achei "%s" entre %.1f s e %.1f s da fonte. Use as palavras exatas da transcrição '
-            '(amarelo.py palavras -p ... %d %d). Começo desse intervalo: %s' % (key, frase, lo, hi, max(0, lo), hi, perto_txt[:300]))
+            '(amarelo palavras -p ... %d %d). Começo desse intervalo: %s' % (key, frase, lo, hi, max(0, lo), hi, perto_txt[:300]))
     i = min(hits, key=lambda i: abs(W[i]['start'] - perto)) if perto is not None else hits[0]
     return i + len(toks) - 1 if ultimo else i
 
@@ -436,7 +634,7 @@ def corrigir(ws, fixes, key):
 def montar_picks(pr):
     arq = pr.T / 'cortes.json'
     if not arq.is_file():
-        die('falta %s (formato no LEIA-ME.md)' % arq)
+        die('falta %s (formato no MANUAL.md; "amarelo onde" mostra o caminho)' % arq)
     cortes = jload(arq)
     fixes = [(d, p) for d, p in pr.perfil.get('correcoes', [])]
     if (pr.T / 'correcoes.json').is_file():
@@ -481,7 +679,7 @@ def montar_picks(pr):
                         break
                 if not ok:
                     die('[%s] "sem" não bate com a fala: "%s". O que vai entre colchetes sai; as palavras de fora são só contexto '
-                        'e precisam ser as exatas (amarelo.py palavras -p ... %d %d).' % (key, sk, W[i]['start'], W[j]['end'] + 1))
+                        'e precisam ser as exatas (amarelo palavras -p ... %d %d).' % (key, sk, W[i]['start'], W[j]['end'] + 1))
             estado = {'seg': st, 'cur': []}
 
             def fecha(e):
@@ -575,7 +773,7 @@ def cmd_cortar(a):
             print('   (%d silêncio(s) longo(s) encurtado(s))' % n_sil)
         for f in feitas:
             print('   correção: ' + f)
-    print('\nPróximo passo: rodar "amarelo.py base -p ..." (pode ser em segundo plano) e escrever %s' % (pr.T / 'edicao.json'))
+    print('\nPróximo passo: rodar "amarelo base -p ..." (pode ser em segundo plano) e escrever %s' % (pr.T / 'edicao.json'))
 
 
 def cmd_falas(a):
@@ -584,7 +782,7 @@ def cmd_falas(a):
         imprimir_falas(pr.pick(k), a.palavras)
 
 
-# ---------------------------------------------------------------- base (Pad Cut) + quadros
+# ---------------------------------------------------------------- base 9:16 + quadros
 def hash_spans(pk):
     txt = json.dumps([pk['spans'], pk.get('fonte')])
     if pk.get('enquadramento'):
@@ -604,15 +802,13 @@ def base_rodando(pr, key):
     lock = pr.T / 'base' / (key + '.rodando')
     if not lock.is_file():
         return False
-    try:
-        os.kill(int(lock.read_text().strip()), 0)
+    if trava_viva(lock):
         return True
-    except (ValueError, OSError):
-        try:
-            lock.unlink()
-        except OSError:
-            pass
-        return False
+    try:
+        lock.unlink()
+    except OSError:
+        pass
+    return False
 
 
 def extrair_quadros(pr, key):
@@ -643,11 +839,10 @@ def extrair_quadros(pr, key):
     t0 = time.time()
     while trava.is_file():   # outra chamada (a base em segundo plano, por exemplo) já está extraindo estes quadros
         try:
-            pid = int(trava.read_text().strip())
-            if pid == os.getpid():
-                break
-            os.kill(pid, 0)
+            pid = int(trava.read_text(encoding='utf-8').strip())
         except (ValueError, OSError):
+            break
+        if pid == os.getpid() or not pid_vivo(pid):
             break
         if time.time() - t0 > 900:
             die('a extração dos quadros de %s está parada há 15 min (trava: %s)' % (key, trava))
@@ -655,19 +850,19 @@ def extrair_quadros(pr, key):
     n = em_dia()
     if n:
         return n
-    trava.write_text(str(os.getpid()))
+    trava.write_text(str(os.getpid()), encoding='utf-8')
     tmp = d.parent / ('base.tmp-%d' % os.getpid())   # extrai numa pasta à parte e só troca no fim
     try:
         shutil.rmtree(tmp, ignore_errors=True)
         tmp.mkdir(parents=True)
-        args, cwd = ['ffmpeg', '-v', 'error', '-i', str(base)], None
+        args, cwd = [exe('ffmpeg'), '-nostdin', '-v', 'error', '-i', str(base)], None
         if lut:
             nome = Path(lut['file']).name
             if not re.match(r'^[\w.-]+$', nome):
                 die('nome do arquivo de LUT com espaço ou caractere especial: %s' % nome)
             cwd = str(Path(lut['file']).parent)
             args += ['-filter_complex', '[0:v]format=gbrp,split[a][b];[b]lut3d=file=%s[l];[a][l]blend=all_mode=normal:all_opacity=%s,format=yuv420p[v]' % (nome, lut['opacidade']), '-map', '[v]']
-        r = subprocess.run(args + ['-q:v', '2', str(tmp / '%05d.jpg')], cwd=cwd, capture_output=True, text=True)
+        r = subprocess.run(args + ['-q:v', '2', str(tmp / '%05d.jpg')], cwd=cwd, capture_output=True, text=True, encoding='utf-8', errors='replace')
         sem_appledouble(tmp)   # em disco exFAT o macOS cria ._*.jpg, que o motor contaria como quadros
         n = len(jpgs(tmp))
         if r.returncode != 0 or not n:
@@ -675,7 +870,7 @@ def extrair_quadros(pr, key):
         jsave(tmp / 'origem.json', dict(carimbo, n=n))
         shutil.rmtree(d, ignore_errors=True)
         shutil.rmtree(d, ignore_errors=True)   # 2ª passada: no exFAT os ._ somem junto com o arquivo e atrapalham a 1ª
-        tmp.rename(d)
+        renomear(tmp, d)
         sem_appledouble(d)
         return n
     finally:
@@ -692,7 +887,7 @@ def folha(imagens, saida, cols, w=270, h=480):
     n = len(imagens)
     if not n:
         return None
-    args = ['ffmpeg', '-nostdin', '-v', 'error', '-y']
+    args = ['ffmpeg', '-nostdin', '-v', 'error', '-y']   # run() troca pelo caminho completo
     for f in imagens:
         args += ['-i', f]
     fc = ''.join('[%d:v]scale=%d:%d,setsar=1,format=yuv420p[s%d];' % (i, w, h, i) for i in range(n))
@@ -713,7 +908,7 @@ def folha_base(pr, key):
 
 
 def texto_enquadramento(e):
-    """Resumo da checagem automática de enquadramento da base (feita no _base, com o detector de rostos do Pad Cut)."""
+    """Resumo da checagem automática de enquadramento da base (feita no _base, com o detector de rostos)."""
     if not e:
         return ''
     feito = []
@@ -739,7 +934,7 @@ def fazer_base(pr, key):
     out = pr.T / 'base'
     lock, log, marca, enq = out / (key + '.rodando'), out / (key + '.log'), out / (key + '.json'), out / (key + '.enq.json')
     out.mkdir(parents=True, exist_ok=True)
-    lock.write_text(str(os.getpid()))
+    lock.write_text(str(os.getpid()), encoding='utf-8')
     try:
         for f in (marca, enq):   # a base só volta a valer quando TUDO terminar (vídeo, quadros e folha)
             try:
@@ -748,7 +943,8 @@ def fazer_base(pr, key):
                 pass
         t0 = time.time()
         with open(log, 'w', encoding='utf-8') as lg:
-            r = subprocess.run([str(PADCUT_PY), str(Path(__file__).resolve()), '_base', '-p', str(pr.P), key], stdout=lg, stderr=subprocess.STDOUT)
+            r = subprocess.run([python_base(), str(Path(__file__).resolve()), '_base', '-p', str(pr.P), key], stdout=lg, stderr=subprocess.STDOUT,
+                               env=dict(os.environ, PYTHONIOENCODING='utf-8'))
         if r.returncode != 0:
             return 'base FALHOU %s — fim do log (%s):\n%s' % (key, log, log.read_text(encoding='utf-8', errors='replace')[-1200:])
         shutil.rmtree(pr.T / 'quadros' / key, ignore_errors=True)
@@ -798,8 +994,7 @@ def cmd_base(a):
         mudou = True
     if mudou:
         pr.salvar()
-    if not PADCUT_PY.is_file():
-        die('Python do Pad Cut AI não encontrado: %s' % PADCUT_PY)
+    python_base()
     pend = [k for k in pr.keys(a.keys) if a.refazer or not base_ok(pr, k)]
     pend = [k for k in pend if not base_rodando(pr, k)]
     if not pend:
@@ -807,7 +1002,7 @@ def cmd_base(a):
         return
     (pr.T / 'base').mkdir(parents=True, exist_ok=True)
     for k in pend:   # trava todas já: a prévia que chegar antes da vez de um corte espera, em vez de renderizar em dobro
-        (pr.T / 'base' / (k + '.rodando')).write_text(str(os.getpid()))
+        (pr.T / 'base' / (k + '.rodando')).write_text(str(os.getpid()), encoding='utf-8')
     falhou = False
     with ThreadPoolExecutor(max_workers=max(1, a.paralelo)) as ex:
         for msg in ex.map(lambda k: fazer_base(pr, k), pend):
@@ -817,20 +1012,54 @@ def cmd_base(a):
         sys.exit(1)
 
 
+def python_base():
+    """Python que renderiza a base (precisa de OpenCV e numpy): o do config ("python_base") ou este mesmo."""
+    p = CFG.get('python_base') or sys.executable
+    if not Path(p).is_file():
+        die('Python da base não encontrado: %s' % p)
+    return str(p)
+
+
+def motor_da_base():
+    """(reframe, render, renderizar): o enquadramento que vem com a ferramenta ou, com "enquadramento": "padcut" no
+    config, o Pad Cut AI instalado em "padcut" (mesmas contas; é de onde o enquadramento veio)."""
+    if CFG.get('enquadramento') == 'padcut':
+        pasta = Path(str(CFG.get('padcut') or '')).expanduser()
+        if not (pasta / 'padcutai' / 'render.py').is_file():
+            die('"enquadramento": "padcut" no config, mas o Pad Cut AI não está em "padcut": %s' % pasta)
+        sys.path.insert(0, str(pasta))
+        from padcutai.render import render_clip
+        from padcutai.server import render_options
+        from padcutai.tools import load_config
+        from padcutai import reframe
+        from padcutai import render as pc_render
+        opts = render_options({'style': 'sem', 'layout': 'focus', 'close': 'ritmo', 'title': False, 'title_style': 'discreto',
+                               'handle': '', 'platform': 'tiktok', 'voice': 'leve', 'normalize': True, 'enhance': True})
+
+        def renderizar(fonte, pk, out, work):
+            return render_clip(load_config(), fonte['source'], fonte['video'], dict(pk, id='base-' + pk['key']), opts, out, work,
+                               lambda p: None, deliver=False)
+        return reframe, pc_render, renderizar
+    if str(TK) not in sys.path:
+        sys.path.insert(0, str(TK))
+    from enquadramento import reframe
+    from enquadramento import render as pc_render
+    pc_render.FFMPEG, pc_render.FFPROBE = exe('ffmpeg'), exe('ffprobe')
+
+    def renderizar(fonte, pk, out, work):
+        return pc_render.render_base(fonte['source'], fonte['video'], pk, out / ('.novo-%s.mp4' % pk['key']), work)
+    return reframe, pc_render, renderizar
+
+
 def cmd__base(a):
-    """Interno: roda no Python do Pad Cut AI e renderiza a base limpa (9:16, close no rosto, sem legenda/título/marca)."""
-    sys.path.insert(0, str(PADCUT))
-    from padcutai.render import render_clip
-    from padcutai.server import render_options
-    from padcutai.tools import load_config
-    from padcutai import reframe
-    from padcutai import render as pc_render
+    """Interno: roda no Python da base e renderiza a base limpa (9:16, close no rosto, sem legenda/título/marca)."""
+    reframe, pc_render, renderizar = motor_da_base()
     import numpy as np
     pr = Proj(a.projeto)
     pk = pr.pick(a.keys[0])
     fonte = pr.pj['fontes'][pk.get('fonte') or pr.fonte_id()]
     r = pr.pj.get('rosto')
-    amostrar, detector = reframe.sample_faces, reframe.face_detector   # os originais do Pad Cut
+    amostrar, detector = reframe.sample_faces, reframe.face_detector   # os originais do enquadramento
     close_min, close_face = pc_render.CLOSE_MIN, pc_render.CLOSE_FACE
     estado = {'centrar': False}
 
@@ -841,7 +1070,7 @@ def cmd__base(a):
         return min(1.0, max(0.0, (0.26 - olhos) / 0.20)), (1 if float(f[8]) >= (float(f[4]) + float(f[6])) / 2 else -1)
 
     def detector_anotado(width, height):
-        """O detector do Pad Cut, guardando ao lado, por quadro, o perfil de cada rosto (o Pad Cut não guarda os pontos)."""
+        """O detector de rostos, guardando ao lado, por quadro, o perfil de cada rosto (o enquadramento não guarda os pontos)."""
         det = detector(width, height)
         notas = []
 
@@ -861,7 +1090,7 @@ def cmd__base(a):
         return d
 
     def amostras(*x, **k):
-        """Rostos do Pad Cut com dois ajustes opcionais: o filtro de rosto do projeto (sala com TV) e, quando a
+        """Rostos do enquadramento com dois ajustes opcionais: o filtro de rosto do projeto (sala com TV) e, quando a
         checagem acusa cabeça cortada, o centro deslocado do rosto para o meio da cabeça (de perfil, o detector
         marca só a frente do rosto e o close cortava a nuca)."""
         estado['notas'] = None
@@ -903,7 +1132,7 @@ def cmd__base(a):
         """Checagem da base pronta (9:16), 4 amostras por segundo: estima a cabeça inteira a partir do rosto (de perfil
         ela se estende para trás ~1,45x a altura do rosto) e acusa quando ela passa da borda do quadro."""
         W, H, FPS = 360, 640, 4
-        p = subprocess.Popen(['ffmpeg', '-nostdin', '-v', 'error', '-i', str(mp4), '-vf', 'fps=%d,scale=%d:%d' % (FPS, W, H),
+        p = subprocess.Popen([exe('ffmpeg'), '-nostdin', '-v', 'error', '-i', str(mp4), '-vf', 'fps=%d,scale=%d:%d' % (FPS, W, H),
                               '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-'], stdout=subprocess.PIPE)
         det, am, n = detector(W, H), [], 0
         while True:
@@ -939,8 +1168,6 @@ def cmd__base(a):
         return {'cortada': [[g[0][0], g[-1][0] + 0.25, round(max(v for _, v in g), 3)] for g in grupos(lambda v: v is not None and v > 0.015, 2, 0.5)],
                 'sem_rosto': [[g[0][0], g[-1][0] + 0.25] for g in grupos(lambda v: v is None, 8, 0.3)]}
 
-    opts = render_options({'style': 'sem', 'layout': 'focus', 'close': 'ritmo', 'title': False, 'title_style': 'discreto',
-                           'handle': '', 'platform': 'tiktok', 'voice': 'leve', 'normalize': True, 'enhance': True})
     out = pr.T / 'base'
     work = out / ('work-' + pk['key'])
     final = out / (pk['key'] + '.mp4')
@@ -951,8 +1178,8 @@ def cmd__base(a):
         pc_render.CLOSE_MIN, pc_render.CLOSE_FACE = min(1.0, close_min * folga), close_face * folga
         shutil.rmtree(work, ignore_errors=True)
         t0 = time.time()
-        feito = render_clip(load_config(), fonte['source'], fonte['video'], dict(pk, id='base-' + pk['key']), opts, out, work, lambda p: None, deliver=False)
-        Path(feito).replace(final)
+        feito = renderizar(fonte, pk, out, work)
+        substituir(feito, final)
         shutil.rmtree(work, ignore_errors=True)
         print('ok %s: %.1f s de vídeo em %.0f s (centrar=%s, folga=%.2f)' % (pk['key'], pk['duration'], time.time() - t0, centrar, folga), flush=True)
         try:
@@ -978,14 +1205,17 @@ def cmd__base(a):
 # ---------------------------------------------------------------- edicao.json -> plano do motor
 def nome_arquivo(s):
     s = re.sub(r'[:/\\]+', ' -', str(s))
-    s = re.sub(r'[()\[\]"?*<>|]+', '', s)
-    return re.sub(r'\s+', ' ', s).strip()
+    s = re.sub(r'[()\[\]"?*<>|\x00-\x1f]+', '', s)
+    s = re.sub(r'\s+', ' ', s).strip(' .')   # o Windows não aceita nome terminado em espaço ou ponto
+    if re.match(r'^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$', s, re.I):   # nem estes nomes reservados
+        s = '_' + s
+    return s or 'corte'
 
 
 def edicoes(pr):
     f = pr.T / 'edicao.json'
     if not f.is_file():
-        die('falta %s (formato no LEIA-ME.md)' % f)
+        die('falta %s (formato no MANUAL.md; "amarelo onde" mostra o caminho)' % f)
     return {e['key']: e for e in jload(f)}
 
 
@@ -1138,9 +1368,11 @@ def montar_plano(pr, ed, pk):
     plano = {'style': 'amarelo', 'key': pk['key'], 'picks': str(pr.T / 'picks.json'), 'base': str(pr.T / 'base' / (pk['key'] + '.mp4')),
              'out': str(pr.P / pasta / (nome + '.mp4')), 'locks': locks, 'cards': cards, 'fx': [], 'pauses': pauses, 'zooms': zooms,
              'audioFonte': str(pr.T / ('audio-fonte-%s.wav' % fid)), 'qaDir': str(pr.T / 'qa'), 'lufs': LUFS_ALVO}
-    sfx = sfx_dir()
-    if sfx:
-        plano['sfxDir'] = sfx
+    pasta_sfx, tabela_sfx = sfx()
+    if pasta_sfx:
+        plano['sfxDir'] = pasta_sfx
+    if tabela_sfx:
+        plano['sfxLib'] = tabela_sfx
     lut = pr.lut()
     if lut:
         plano['lut'] = lut
@@ -1182,14 +1414,14 @@ def preparar_planos(pr, keys):
         jsave(pr.T / 'planos' / (key + '.json'), plano)
         planos[key] = (plano, tempos)
     if ruim:
-        print('\nCorrija os ERROS no edicao.json (os textos de blocos e cartões são as palavras exatas e seguidas da fala; veja "amarelo.py falas -p ... --palavras").')
+        print('\nCorrija os ERROS no edicao.json (os textos de blocos e cartões são as palavras exatas e seguidas da fala; veja "amarelo falas -p ... --palavras").')
         sys.exit(1)
     return planos
 
 
 def rodar_motor(pr, key, extra, log):
-    env = dict(os.environ, CHROME=chrome(), SCRATCH=str(pr.T / 'quadros'))
-    r = subprocess.run([node(), str(motor() / 'render.mjs'), str(pr.T / 'planos' / (key + '.json'))] + extra,
+    env = dict(os.environ, CHROME=exe('chrome'), FF=exe('ffmpeg'), FFPROBE=exe('ffprobe'), SCRATCH=str(pr.T / 'quadros'))
+    r = subprocess.run([exe('node'), str(motor() / 'render.mjs'), str(pr.T / 'planos' / (key + '.json'))] + extra,
                        capture_output=True, text=True, encoding='utf-8', errors='replace', env=env)
     out = (r.stdout + '\n' + r.stderr).replace('\r', '\n')
     out = '\n'.join(l for l in out.split('\n') if not re.match(r'^\d+/\d+ quadros', l.strip()) and 'ERR_FILE_NOT_FOUND' not in l)
@@ -1217,7 +1449,7 @@ def cmd_previa(a):
         f = folha(imgs, pr.T / 'qa' / (key + '-previa.jpg'), 6, 360, 640)
         print('prévia ok %s (%.0f s): %d quadros em %s' % (key, time.time() - t0, len(imgs), f))
         print('   tempos (s), na ordem da folha, 6 por linha: ' + ' '.join('%.2f' % t for t in tempos))
-    print('\nOlhe a(s) folha(s): frase-gancho inteira no 1º quadro, nada cortado nas bordas, texto legível, rosto inteiro. Depois: amarelo.py finalizar -p ...')
+    print('\nOlhe a(s) folha(s): frase-gancho inteira no 1º quadro, nada cortado nas bordas, texto legível, rosto inteiro. Depois: amarelo finalizar -p ...')
 
 
 # ---------------------------------------------------------------- finalizar
@@ -1264,7 +1496,12 @@ def guardar_anterior(pr, arq):
     d = pr.T / 'anteriores'
     d.mkdir(parents=True, exist_ok=True)
     dest = d / ('%s--%s%s' % (arq.stem, time.strftime('%Y%m%d-%H%M%S'), arq.suffix))
-    shutil.move(str(arq), str(dest))
+    try:
+        os.rename(str(arq), str(dest))   # mesma pasta de projeto: troca de nome, sem cópia
+    except PermissionError as e:
+        em_uso(arq, e)
+    except OSError:
+        shutil.move(str(arq), str(dest))   # outro disco: copia e apaga
     return dest
 
 
@@ -1290,7 +1527,10 @@ def cmd_finalizar(a):
             if not velho or not Path(velho).is_file():
                 continue
             if ant and velho == ant.get('out') and not ant.get('ok'):
-                Path(velho).unlink()   # render anterior reprovado na checagem: não é entrega, não se guarda
+                try:
+                    Path(velho).unlink()   # render anterior reprovado na checagem: não é entrega, não se guarda
+                except PermissionError as e:
+                    em_uso(velho, e)
                 continue
             g = guardar_anterior(pr, velho)
             if g:
@@ -1387,7 +1627,7 @@ def cmd_estado(a):
         v = f['video']
         print('fonte %s: %s — %dx%d, %s, áudio: %s' % (fid, f['source'], v['width'], v['height'], mmss(v['duration']), f.get('audio', '?')))
     if not (pr.T / 'picks.json').is_file():
-        print('sem cortes ainda (falta cortes.json + "amarelo.py cortar").')
+        print('sem cortes ainda (falta cortes.json + "amarelo cortar").')
         return
     eds = jload(pr.T / 'edicao.json') if (pr.T / 'edicao.json').is_file() else []
     eds = {e['key']: e for e in eds}
@@ -1434,36 +1674,251 @@ def cmd_limpar(a):
         alvos += [Path(x) for x in glob.glob(str(pr.T / 'base' / '*.mp4'))] + [Path(x) for x in glob.glob(str(pr.T / 'base' / '*.json'))]
         alvos += [Path(x) for x in glob.glob(str(pr.T / 'audio-fonte-*.wav'))] + [Path(x) for x in glob.glob(str(pr.T / 'audio-*.mp3'))]
         alvos += [pr.T / 'anteriores']
-    livre = 0
+    livre, sobrou = 0, []
     for x in alvos:
         if not x.exists():
             continue
-        livre += tamanho(x)
+        antes = tamanho(x)
         if x.is_dir():
-            shutil.rmtree(x, ignore_errors=True)
+            apagar_pasta(x)
         else:
-            x.unlink()
+            try:
+                x.unlink()
+            except PermissionError as e:
+                em_uso(x, e)
+        resto = tamanho(x) if x.exists() else 0
+        livre += antes - resto
+        if resto:
+            sobrou.append((x, resto))
     print('limpeza%s: %.0f MB liberados em %s. Ficam: transcrição, cortes, picks, edição, planos e folhas de conferência%s.' % (
         ' completa' if a.tudo else '', livre / 1e6, pr.T, '' if a.tudo else ', bases e áudios (para ajustes)'))
+    for x, resto in sobrou:
+        print('ATENÇÃO: não consegui apagar tudo em %s (%.0f MB ficaram). Feche o que estiver aberto e rode de novo, ou apague à mão.' % (x, resto / 1e6))
     print('espaço livre no disco do projeto: %.1f GB' % (shutil.disk_usage(str(pr.P)).free / 1e9))
+
+
+# ---------------------------------------------------------------- configurar / diagnóstico
+def cmd_configurar(a):
+    f = CASA / 'config.json'
+    cfg = jload(f) if f.is_file() else {}
+    mudou = False
+    chave = a.deepgram
+    if chave == '-' or (not any([a.deepgram, a.workers, a.mostrar]) and sys.stdin.isatty()):
+        chave = input('Cole a chave do Deepgram (Enter para não mudar): ').strip()
+    if chave and chave != '-':
+        cfg['deepgram_api_key'] = chave.strip()
+        mudou = True
+    if a.workers:
+        cfg['workers'] = int(a.workers)
+        mudou = True
+    if mudou:
+        CASA.mkdir(parents=True, exist_ok=True)
+        jsave(f, cfg)
+        if not WINDOWS:
+            os.chmod(str(f), 0o600)   # a chave fica legível só para o dono do computador
+        print('configuração gravada em %s' % f)
+    visivel = dict(cfg)
+    if visivel.get('deepgram_api_key'):
+        visivel['deepgram_api_key'] = '…' + str(visivel['deepgram_api_key'])[-4:]
+    print(json.dumps(visivel, ensure_ascii=False, indent=1) if visivel else 'nada configurado ainda em %s' % f)
+
+
+def cmd_onde(a):
+    """O que o agente precisa saber deste computador antes de começar."""
+    comando = (CASA / 'amarelo.cmd') if WINDOWS else (CASA / 'amarelo')
+    print('Editor Amarelo %s' % VERSAO)
+    print('comando: %s%s' % (comando, '' if comando.is_file() else ' (não instalado: use este arquivo com o Python)'))
+    print('pasta do usuário: %s' % CASA)
+    print('ferramenta: %s' % TK)
+    for nome, arq in (('manual (formatos de cortes.json e edicao.json)', TK / 'MANUAL.md'),
+                      ('aprendizados (ler antes de cada trabalho)', CASA / 'aprendizados.md')):
+        print('%s: %s%s' % (nome, arq, '' if arq.is_file() else ' (ainda não existe)'))
+    print('perfis (use --perfil NOME no iniciar quando a descrição bater com o dono do vídeo; senão, sem --perfil):')
+    vistos = set()
+    for d in (CASA / 'perfis', TK / 'perfis'):
+        for arq in (sorted(d.glob('*.json')) if d.is_dir() else []):
+            if arq.stem in vistos or arq.name.startswith('.'):
+                continue
+            vistos.add(arq.stem)
+            try:
+                p = jload(arq)
+            except (ValueError, OSError) as e:
+                print('  %-12s ARQUIVO COM ERRO (%s): %s' % (arq.stem, e, arq))
+                continue
+            extras = [x for x in ('LUT' if p.get('lut') else '', ('entrega em %s' % p['entregas']) if p.get('entregas') else '',
+                                  ('%d regras' % len(p['regras'])) if p.get('regras') else '') if x]
+            print('  %-12s %s%s%s' % (arq.stem, p.get('nome', ''), (' — usar quando: ' + p['quando']) if p.get('quando') else '',
+                                      (' [' + ', '.join(extras) + ']') if extras else ''))
+    print('perfis novos: um arquivo .json em %s (modelo e campos no manual)' % (CASA / 'perfis'))
+
+
+def _versao(args):
+    try:
+        r = subprocess.run([str(x) for x in args], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
+        return ((r.stdout or '') + (r.stderr or '')).strip().splitlines()[0][:90] if r.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, IndexError):
+        return None
+
+
+def cmd_diagnostico(a):
+    print('Editor Amarelo %s' % VERSAO)
+    print('ferramenta: %s' % TK)
+    print('pasta do usuário: %s%s' % (CASA, '' if (CASA / 'config.json').is_file() else ' (sem config.json)'))
+    print('sistema: %s %s %s — Python %s (%s)' % (platform.system(), platform.release(), platform.machine(), platform.python_version(), sys.executable))
+    falta = []
+
+    def linha(nome, ok, texto):
+        print('  %-5s %-18s %s' % ('ok' if ok else 'FALTA', nome, texto))
+        if not ok:
+            falta.append(nome)
+
+    f = achar_exe('ffmpeg')
+    v = _versao([f, '-hide_banner', '-version']) if f else None
+    if v:
+        encs = subprocess.run([f, '-hide_banner', '-encoders'], capture_output=True, text=True, encoding='utf-8', errors='replace').stdout
+        m = re.search(r'ffmpeg version n?(\d+)\.', v)
+        velho = bool(m) and int(m.group(1)) < 7
+        falhas = [x for x in ('libx264', 'libmp3lame') if (' %s ' % x) not in encs] + (['versão 7 ou mais nova'] if velho else [])
+        linha('ffmpeg', not falhas, '%s — %s%s' % (v, f, (' — sem: ' + ', '.join(falhas)) if falhas else ''))
+    else:
+        linha('ffmpeg', False, 'não encontrado' if not f else 'não roda: %s' % f)
+    f = achar_exe('ffprobe')
+    v = _versao([f, '-hide_banner', '-version']) if f else None
+    linha('ffprobe', bool(v), '%s — %s' % (v, f) if v else 'não encontrado')
+    f = achar_exe('node')
+    v = _versao([f, '--version']) if f else None
+    m = re.match(r'v(\d+)', v or '')
+    linha('node', bool(m) and int(m.group(1)) >= 18, '%s — %s' % (v, f) if v else 'não encontrado (precisa do 18 ou mais novo)')
+    f = achar_exe('chrome')
+    v = _versao([f, '--version']) if f else None
+    linha('Chrome de render', bool(v), '%s — %s' % (v, f) if v else ('não roda: %s' % f if f else 'não encontrado'))
+    try:
+        m = Path(os.environ.get('MOTOR_AMARELO') or CFG.get('motor') or (TK / 'motor'))
+        pecas = [m / 'render.mjs', m / 'engine.html', m / 'node_modules' / 'puppeteer-core' / 'package.json',
+                 m.parent / '_fontes' / 'Montserrat[wght].ttf', m.parent / '_fontes' / 'PlayfairDisplay-Italic[wght].ttf']
+        sem = [str(x) for x in pecas if not x.is_file()]
+        linha('motor do estilo', not sem, str(m) if not sem else 'faltando: ' + ', '.join(sem))
+    except OSError as e:
+        linha('motor do estilo', False, str(e))
+    pasta_sfx, tabela_sfx = sfx()
+    sem = [x['f'] for x in (tabela_sfx or {}).values() if not Path(pasta_sfx, x['f']).is_file()] if pasta_sfx else []
+    linha('efeitos sonoros', bool(pasta_sfx) and not sem, (pasta_sfx or 'não encontrados') + (' — faltando: ' + ', '.join(sem) if sem else ''))
+    py = CFG.get('python_base') or sys.executable
+    teste_cv = [py, '-c', 'import cv2, numpy; cv2.FaceDetectorYN; print("OpenCV", cv2.__version__, "numpy", numpy.__version__)']
+    v = _versao(teste_cv)
+    if v:
+        linha('base 9:16', True, '%s — %s' % (v, py))
+    else:
+        try:
+            r = subprocess.run(teste_cv, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120)
+            erro = ((r.stderr or r.stdout or '').strip().splitlines() or ['sem resposta'])[-1][:200]
+        except (OSError, subprocess.SubprocessError) as e:
+            erro = str(e)[:200]
+        dica = ''
+        if WINDOWS and 'DLL' in erro:
+            dica = (' — no Windows isso costuma ser falta do "Microsoft Visual C++ Redistributable" '
+                    '(https://aka.ms/vs/17/release/vc_redist.x64.exe) ou, nas edições N do Windows, do "Media Feature Pack"')
+        linha('base 9:16', False, 'OpenCV ou numpy não carregam em %s: %s%s' % (py, erro, dica))
+    if CFG.get('enquadramento') == 'padcut':
+        linha('enquadramento', (Path(str(CFG.get('padcut') or '')) / 'padcutai' / 'render.py').is_file(), 'Pad Cut AI em %s' % CFG.get('padcut'))
+    else:
+        mod = TK / 'enquadramento' / 'modelos' / 'face_detection_yunet_2023mar.onnx'
+        linha('enquadramento', mod.is_file(), str(TK / 'enquadramento'))
+    tem_chave = bool(os.environ.get('DEEPGRAM_API_KEY') or CFG.get('deepgram_api_key') or
+                     (CFG.get('env_file') and 'DEEPGRAM_API_KEY=' in Path(CFG['env_file']).read_text(encoding='utf-8', errors='replace')
+                      if CFG.get('env_file') and Path(CFG['env_file']).is_file() else False))
+    print('  %-5s %-18s %s' % ('ok' if tem_chave else 'FALTA', 'chave do Deepgram',
+                              'guardada' if tem_chave else 'crie em https://console.deepgram.com e rode: amarelo configurar --deepgram SUA_CHAVE'))
+    print('  %-5s %-18s %s' % ('ok', 'render', '%d Chromes em paralelo (%d núcleos)' % (WORKERS, os.cpu_count() or 0)))
+    if falta:
+        print('\nFALTA: %s. Rode o instalador de novo.' % ', '.join(falta))
+        sys.exit(1)
+    if not a.teste:
+        print('\nInstalação ok%s. Para editar um vídeo de teste inteiro (1 a 2 min, sem custo): amarelo diagnostico --teste'
+              % ('' if tem_chave else ', mas sem a chave do Deepgram não há transcrição'))
+        return
+    teste_completo(a.manter)
+
+
+def teste_completo(manter=False):
+    """Edita um vídeo sintético de 7 s de ponta a ponta (sem transcrição paga): prova ffmpeg, OpenCV, Node, Chrome,
+    fontes, motor, efeitos sonoros, volume e a checagem quadro a quadro neste computador."""
+    d = Path(tempfile.mkdtemp(prefix='amarelo-teste-'))
+    P, video = d / 'projeto', d / 'fonte-teste.mp4'
+    eu = [sys.executable, str(Path(__file__).resolve())]
+    t0 = time.time()
+
+    def passo(nome, args, espera):
+        t = time.time()
+        r = subprocess.run(eu + args, capture_output=True, text=True, encoding='utf-8', errors='replace',
+                           env=dict(os.environ, PYTHONIOENCODING='utf-8'))
+        ok = r.returncode == 0 and espera in r.stdout
+        print('  %-5s %-10s %.0f s' % ('ok' if ok else 'FALHA', nome, time.time() - t), flush=True)
+        if not ok:
+            print('\n--- saída de "%s" ---\n%s\n%s' % (nome, r.stdout[-3000:], r.stderr[-1500:]))
+            print('\nTESTE FALHOU no passo "%s". A pasta do teste ficou em %s para conferir.' % (nome, d))
+            sys.exit(1)
+        return r.stdout
+
+    print('\nteste completo em %s' % d, flush=True)
+    run(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=1280x720:r=30:d=7',
+         '-f', 'lavfi', '-i', 'sine=f=220:d=7', '-ac', '2', '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
+         '-c:a', 'aac', '-shortest', video])
+    frase = 'Este é um teste do Editor Amarelo. Tudo certo por aqui.'.split()
+    palavras = [{'word': re.sub(r'[.,]', '', w).lower(), 'punctuated_word': w, 'start': round(0.4 + i * 0.5, 2),
+                 'end': round(0.4 + i * 0.5 + 0.42, 2), 'confidence': 1.0, 'speaker': 0} for i, w in enumerate(frase)]
+    (P / '_trabalho').mkdir(parents=True)
+    jsave(P / '_trabalho' / 'transcricao-fonte-teste.json', {
+        'metadata': {'duration': 7.0, 'request_id': 'teste-sem-custo'},
+        'results': {'channels': [{'alternatives': [{'words': palavras}]}],
+                    'utterances': [{'start': 0.4, 'end': palavras[-1]['end'], 'speaker': 0, 'transcript': ' '.join(frase)}]}})
+    passo('iniciar', ['iniciar', str(video), '-p', str(P), '--perfil', 'padrao'], 'reaproveitada')
+    jsave(P / '_trabalho' / 'cortes.json', [{'key': 'teste', 'title': 'Teste de instalação',
+                                             'spans': [{'a': 0.4, 'de': 'Este é um teste', 'ate': 'certo por aqui.'}]}])
+    passo('cortar', ['cortar', '-p', str(P)], 'picks.json ok')
+    passo('base', ['base', '-p', str(P)], 'base ok')
+    jsave(P / '_trabalho' / 'edicao.json', [{'key': 'teste', 'nome': '01 - Teste de instalação', 'pasta': 'REELS',
+                                             'blocos': [{'t': 0.0, 'cima': 'Este é um', 'grande': 'Teste', 'tipo': 'serifa'},
+                                                        {'t': 2.0, 'cima': 'do Editor', 'grande': 'Amarelo.', 'tipo': 'larga'}],
+                                             'cartoes': [{'t': 3.6, 'digitado': ['Tudo certo', 'por aqui.']}]}])
+    passo('previa', ['previa', '-p', str(P)], 'prévia ok')
+    saida = passo('finalizar', ['finalizar', '-p', str(P)], 'PRONTO')
+    for l in saida.splitlines():
+        if 'x1920' in l or 'checagem quadro a quadro' in l or 'render em' in l:
+            print('       ' + l.strip())
+    print('\nTESTE OK em %.0f s: este computador edita no estilo amarelo de ponta a ponta.' % (time.time() - t0))
+    if manter:
+        print('pasta do teste mantida: %s' % d)
+    elif not apagar_pasta(d):
+        print('aviso: a pasta do teste não saiu inteira; apague à mão: %s' % d)
 
 
 # ---------------------------------------------------------------- linha de comando
 def main():
-    ap = argparse.ArgumentParser(description='Editor Amarelo: reels no estilo amarelo.')
+    for fluxo in (sys.stdout, sys.stderr):   # acentos e ✂ também no terminal do Windows
+        try:
+            fluxo.reconfigure(encoding='utf-8', errors='replace')
+        except (AttributeError, ValueError):
+            pass
+    if sys.flags.ignore_environment:   # instalado: os Pythons que este chama também ignoram PYTHONHOME/PYTHONPATH do sistema
+        for nome in ('PYTHONHOME', 'PYTHONPATH', 'PYTHONSTARTUP'):
+            os.environ.pop(nome, None)
+    if sys.flags.no_user_site:   # idem para pacotes instalados com "pip install --user" em outro Python 3.12
+        os.environ['PYTHONNOUSERSITE'] = '1'
+    ap = argparse.ArgumentParser(prog='amarelo', description='Editor Amarelo: reels no estilo amarelo.')
     sub = ap.add_subparsers(dest='cmd')
 
     def novo(nome, fn, ajuda):
         p = sub.add_parser(nome, help=ajuda)
         p.set_defaults(fn=fn)
-        if nome != 'iniciar':
+        if nome not in ('iniciar', 'configurar', 'diagnostico', 'onde'):
             p.add_argument('-p', '--projeto', required=True)
         return p
 
     p = novo('iniciar', cmd_iniciar, 'cria o projeto: áudio, transcrição e texto')
     p.add_argument('videos', nargs='+')
     p.add_argument('-p', '--projeto', help='pasta do projeto (padrão: pasta de entregas do perfil ou ao lado do vídeo)')
-    p.add_argument('--perfil', help='cliente | padrao')
+    p.add_argument('--perfil', help='nome de um perfil (padrão: padrao)')
     p.add_argument('--nome', help='nome curto do projeto')
     p.add_argument('--canal', choices=['esquerdo', 'direito', 'ambos'], help='força o canal do áudio')
     p.add_argument('--retranscrever', action='store_true')
@@ -1475,7 +1930,7 @@ def main():
     p = novo('falas', cmd_falas, 'falas do corte no tempo do corte')
     p.add_argument('keys', nargs='*')
     p.add_argument('--palavras', action='store_true', help='uma por uma, com tempo')
-    p = novo('base', cmd_base, 'base 9:16 no Pad Cut + quadros')
+    p = novo('base', cmd_base, 'base 9:16 com close no rosto + quadros')
     p.add_argument('keys', nargs='*')
     p.add_argument('--refazer', action='store_true')
     p.add_argument('--paralelo', type=int, default=2)
@@ -1501,6 +1956,14 @@ def main():
     p.add_argument('--recorte', help='x0,y0,x1,y1 em frações do quadro; amplia só essa região')
     p = novo('limpar', cmd_limpar, 'apaga o cache de quadros')
     p.add_argument('--tudo', action='store_true', help='apaga também bases, áudios e versões anteriores (só depois da aprovação)')
+    p = novo('configurar', cmd_configurar, 'guarda a chave da transcrição (Deepgram) e mostra a configuração')
+    p.add_argument('--deepgram', help='chave da API do Deepgram ("-" para digitar)')
+    p.add_argument('--workers', type=int, help='Chromes em paralelo no render')
+    p.add_argument('--mostrar', action='store_true')
+    novo('onde', cmd_onde, 'pastas, perfis, manual e aprendizados deste computador')
+    p = novo('diagnostico', cmd_diagnostico, 'confere a instalação')
+    p.add_argument('--teste', action='store_true', help='edita um vídeo de teste inteiro (sem custo)')
+    p.add_argument('--manter', action='store_true', help='não apaga a pasta do teste')
     a = ap.parse_args()
     if not getattr(a, 'fn', None):
         ap.print_help()
