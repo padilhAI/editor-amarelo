@@ -429,7 +429,8 @@ def probe(v):
     dur = float(info['format'].get('duration') or vs.get('duration') or 0)
     if dur <= 0:
         die('não consegui ler a duração do vídeo: %s' % v)
-    return {'width': w, 'height': h, 'fps': fps, 'duration': dur}, int(au[0].get('channels', 2))
+    hdr = vs.get('color_transfer') in ('arib-std-b67', 'smpte2084')
+    return {'width': w, 'height': h, 'fps': fps, 'duration': dur, 'hdr': hdr}, int(au[0].get('channels', 2))
 
 
 def rms_canais(v, dur, canais):
@@ -505,6 +506,42 @@ def escrever_texto(data, txt):
     return len(ut), {('S%s' % k): round(v) for k, v in sorted(tempo.items())}
 
 
+# 03/12/2026: vídeo de iPhone vem em HDR (Dolby Vision/HLG, BT.2020, 10 bits). Lido como se fosse SDR, a cor sai
+# lavada e amarelada. Na entrada, o HDR vira uma cópia SDR (BT.709) com tone mapping "hable" (npl 160: medido contra a
+# exportação SDR do próprio macOS, diferença média de ~5 níveis), e a base passa a usar essa cópia.
+TONEMAP_SDR = ('zscale=t=linear:npl=160,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,'
+               'zscale=t=bt709:m=bt709:r=tv,format=yuv420p')
+
+
+def preparar_sdr(T, fid, f):
+    """Gera (se ainda não existe) a cópia SDR de uma fonte HDR e guarda o caminho em f['sdr']. Devolve True se mudou."""
+    v = f.get('video') or {}
+    if 'hdr' not in v:   # projeto criado antes desta checagem
+        v['hdr'] = probe(f['source'])[0]['hdr']
+        f['video'] = v
+    if not v['hdr']:
+        if f.pop('sdr', None):
+            return True
+        return 'hdr' in v
+    sdr = T / ('fonte-sdr-%s.mp4' % fid)
+    if sdr.is_file() and f.get('sdr') == str(sdr):
+        return False
+    if 'zscale' not in run(['ffmpeg', '-hide_banner', '-filters']).stdout:
+        print('AVISO: o vídeo é HDR (iPhone) e este ffmpeg não tem o filtro zscale; a cor vai sair lavada/amarelada.')
+        return False
+    print('  vídeo HDR (iPhone, %s): gerando cópia SDR com a cor certa…' % f['source'].rsplit('.', 1)[-1].upper(), flush=True)
+    t0 = time.time()
+    tmp = T / ('.fonte-sdr-%s.mp4' % fid)
+    run(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-i', f['source'], '-map', '0:v:0', '-map', '0:a:0', '-vf', TONEMAP_SDR,
+         '-c:v', 'libx264', '-preset', 'fast', '-crf', '12', '-pix_fmt', 'yuv420p',
+         '-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
+         '-c:a', 'copy', '-movflags', '+faststart', tmp])
+    os.replace(tmp, sdr)
+    f['sdr'] = str(sdr)
+    print('  cópia SDR pronta em %.0f s: %s' % (time.time() - t0, sdr))
+    return True
+
+
 def cmd_iniciar(a):
     videos = []
     for v in a.videos:
@@ -518,7 +555,11 @@ def cmd_iniciar(a):
     if a.projeto:
         P = Path(a.projeto).expanduser().resolve()
     else:
-        raiz = Path(perfil['entregas']) if perfil.get('entregas') and Path(perfil['entregas']).is_dir() else videos[0].parent
+        entregas = Path(perfil['entregas']) if perfil.get('entregas') else None
+        destino_disponivel = entregas is not None and os.path.isdir(entregas)
+        if not destino_disponivel and perfil.get('exigir_pasta_de_entregas'):
+            die('a pasta de entregas do perfil está indisponível: %s. Conecte o disco para iniciar o projeto.' % entregas)
+        raiz = entregas if destino_disponivel else videos[0].parent
         P = raiz / ('%s-reels-amarelo-%s' % (hoje, slug(a.nome or videos[0].stem)))
     if WINDOWS and len(str(P)) > 150:
         print('AVISO: a pasta do projeto tem %d letras no caminho; o Windows costuma falhar acima de 260 e os arquivos de '
@@ -559,6 +600,7 @@ def cmd_iniciar(a):
             data = deepgram(mp3, tj, perfil.get('idioma', 'pt-BR'))
             minutos, usd, registro = registrar_consumo(P, v.name, data)
             custo = 'Deepgram nova-3, %.1f min, ~US$ %.3f (estimado; registrado em %s)' % (minutos, usd, registro)
+        preparar_sdr(T, fid, f)
         nfalas, por_falante = escrever_texto(data, T / ('transcricao-%s.txt' % fid))
         jsave(pjf, pj)
         npal = len(data['results']['channels'][0]['alternatives'][0]['words'])
@@ -566,6 +608,8 @@ def cmd_iniciar(a):
         print('  vídeo: %dx%d %s, %.2f fps, %s (%.1f s)' % (meta['width'], meta['height'], 'vertical' if meta['height'] > meta['width'] else 'horizontal',
                                                           meta['fps'], mmss(meta['duration']), meta['duration']))
         print('  áudio: %s' % f.get('audio', '?'))
+        if meta.get('hdr'):
+            print('  cor: HDR do iPhone convertido para SDR (%s)' % ('ok' if f.get('sdr') else 'FALHOU: confira o aviso acima'))
         print('  transcrição: %s — %d palavras, %d falas, tempo por falante (s): %s' % (custo, npal, nfalas, por_falante))
         print('  texto para ler: %s' % (T / ('transcricao-%s.txt' % fid)))
         print('  (%.0f s)' % (time.time() - t0))
@@ -795,7 +839,14 @@ def base_ok(pr, key):
     if not (mp4.is_file() and m.is_file()):
         return False
     d = jload(m)
-    return d.get('spans') == hash_spans(pr.pick(key)) and d.get('rosto') == pr.pj.get('rosto')
+    return (d.get('spans') == hash_spans(pr.pick(key)) and d.get('rosto') == pr.pj.get('rosto')
+            and d.get('cor') == cor_da_base(pr, key))
+
+
+def cor_da_base(pr, key):
+    """'sdr' quando a base sai da cópia SDR de uma fonte HDR (iPhone); muda e a base é refeita."""
+    f = pr.pj['fontes'].get(pr.pick(key).get('fonte') or pr.fonte_id()) or {}
+    return 'sdr' if f.get('sdr') else None
 
 
 def base_rodando(pr, key):
@@ -952,7 +1003,7 @@ def fazer_base(pr, key):
         n = extrair_quadros(pr, key)
         f = folha_base(pr, key)
         e = jload(enq) if enq.is_file() else None
-        jsave(marca, {'spans': hash_spans(pr.pick(key)), 'rosto': pr.pj.get('rosto'), 'enquadramento': e,
+        jsave(marca, {'spans': hash_spans(pr.pick(key)), 'rosto': pr.pj.get('rosto'), 'cor': cor_da_base(pr, key), 'enquadramento': e,
                       'feito': datetime.datetime.now().isoformat(timespec='seconds')})
         return 'base ok %s: %.1f s de vídeo em %.0f s (+%.0f s para %d quadros).\n   %s\n   folha para conferir o enquadramento: %s' % (
             key, pr.pick(key)['duration'], t1 - t0, time.time() - t1, n, texto_enquadramento(e) or 'enquadramento: sem checagem automática', f or '(sem folha)')
@@ -992,6 +1043,10 @@ def cmd_base(a):
                 r[nome] = v
         pr.pj['rosto'] = r
         mudou = True
+    if mudou:
+        pr.salvar()
+    for fid, f in pr.pj['fontes'].items():
+        mudou = preparar_sdr(pr.T, fid, f) or mudou
     if mudou:
         pr.salvar()
     python_base()
@@ -1058,6 +1113,8 @@ def cmd__base(a):
     pr = Proj(a.projeto)
     pk = pr.pick(a.keys[0])
     fonte = pr.pj['fontes'][pk.get('fonte') or pr.fonte_id()]
+    if fonte.get('sdr') and Path(fonte['sdr']).is_file():   # HDR do iPhone: a base sai da cópia SDR
+        fonte = dict(fonte, source=fonte['sdr'])
     r = pr.pj.get('rosto')
     amostrar, detector = reframe.sample_faces, reframe.face_detector   # os originais do enquadramento
     close_min, close_face = pc_render.CLOSE_MIN, pc_render.CLOSE_FACE
