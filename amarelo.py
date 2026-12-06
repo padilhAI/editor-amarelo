@@ -48,6 +48,7 @@ WINDOWS = os.name == 'nt'
 SILENCIO_PADRAO = 0.8                                   # pausa entre palavras maior que isto é encurtada (s)
 DEEPGRAM_USD_MIN = 0.0043                               # tabela nova-3 pré-gravado, deepgram.com/pricing, consultada em 02/12/2026
 PAUSA_PRETA = 0.75
+ESTILOS = ('amarelo', 'laranja')   # aprendidos em 20/11/2026; o motor desenha os dois
 LUFS_ALVO = -14     # volume final; o motor mede e corrige (plano "lufs")
 FIM_DE_FRASE = re.compile(r'[.!?…]["\')\]]*$')
 # Muleta que fecha a frase logo depois do corte ("está pronto, não é?"): o agente a tira de propósito (passo 3).
@@ -408,6 +409,12 @@ class Proj:
                 die('corte "%s" não existe; cortes: %s' % (k, ', '.join(todas)))
         return list(pedidas) if pedidas else todas
 
+    def estilo(self):
+        e = self.pj.get('estilo') or self.perfil.get('estilo') or 'amarelo'
+        if e not in ESTILOS:
+            die('estilo "%s" não existe; estilos: %s' % (e, ', '.join(ESTILOS)))
+        return e
+
     def lut(self):
         if self.pj.get('semLut'):
             return None
@@ -582,7 +589,7 @@ def cmd_iniciar(a):
         if not destino_disponivel and perfil.get('exigir_pasta_de_entregas'):
             die('a pasta de entregas do perfil está indisponível: %s. Conecte o disco para iniciar o projeto.' % entregas)
         raiz = entregas if destino_disponivel else videos[0].parent
-        P = raiz / ('%s-reels-amarelo-%s' % (hoje, slug(a.nome or videos[0].stem)))
+        P = raiz / ('%s-reels-%s-%s' % (hoje, a.estilo or perfil.get('estilo') or 'amarelo', slug(a.nome or videos[0].stem)))
     if WINDOWS and len(str(P)) > 150:
         print('AVISO: a pasta do projeto tem %d letras no caminho; o Windows costuma falhar acima de 260 e os arquivos de '
               'trabalho somam umas 100. Se algo disser "arquivo não encontrado", use uma pasta mais curta (-p "C:\\Videos\\projeto").' % len(str(P)))
@@ -594,7 +601,13 @@ def cmd_iniciar(a):
     if a.perfil:
         pj['perfil'] = a.perfil
     perfil = carregar_perfil(pj['perfil'])
+    if a.estilo:
+        pj['estilo'] = a.estilo
+    if a.broll:
+        pj['broll'] = str(Path(a.broll).expanduser().resolve())
+    estilo = pj.get('estilo') or perfil.get('estilo') or 'amarelo'
     print('PROJETO: %s' % P)
+    print('estilo: %s' % estilo)
     print('perfil: %s%s' % (pj['perfil'], ' (LUT %s a %d%%)' % (Path(perfil['lut']['file']).name, round(100 * perfil['lut'].get('opacidade', 1))) if perfil.get('lut') else ''))
     if perfil.get('regras'):
         print('REGRAS DESTE PERFIL (valem como regra do dono do vídeo):')
@@ -1331,6 +1344,8 @@ def edicoes(pr):
 def montar_plano(pr, ed, pk):
     """Devolve (plano, erros, avisos, tempos_de_previa). Reproduz o alinhamento do motor para acusar texto que não bate."""
     erros, avisos, marcas = [], [], []
+    estilo = pr.estilo()
+    lar = estilo == 'laranja'
     W = [{'n': SYN.get(nrm_motor(w['word']), nrm_motor(w['word'])), 's': w['start'], 'e': w['end'], 'w': w['word'], 'rep': False} for w in pk['words']]
 
     def tok(txt):
@@ -1357,7 +1372,19 @@ def montar_plano(pr, ed, pk):
     cards = []
     for c in ed.get('cartoes', []):
         t = float(c.get('t', 0))
-        if 'digitado' in c:
+        if lar and 'digitado' in c:
+            erros.append('cartão %.1f s: "digitado" é do estilo amarelo. No laranja use "antes": ["precisa de"], "grande": '
+                         '"1 milhão", "depois": "de reais" (ou "palavras": ["UMA", "POR VEZ"])' % t)
+            continue
+        if lar and c.get('grande'):
+            antes = [x for x in (c.get('antes') or []) if x]
+            grande, depois = c['grande'], c.get('depois') or ''
+            novos = antes + [grande] + ([depois] if depois else [])
+            states = [{'t': t, 'lines': [{'text': x, 'cls': 'label'}]} for x in antes]
+            states.append({'t': t, 'lines': [{'text': grande, 'cls': 'big'}]})
+            if depois:
+                states.append({'t': t, 'lines': [{'text': grande, 'cls': 'big'}, {'text': depois, 'cls': 'label'}]})
+        elif 'digitado' in c:
             ls = c['digitado'] if isinstance(c['digitado'], list) else [c['digitado']]
             ls = [x for x in ls if x][:2]
             states = [{'t': t, 'lines': [{'text': ls[0], 'cls': 'thin', 'typed': True}]}]
@@ -1370,7 +1397,8 @@ def montar_plano(pr, ed, pk):
             if any(novos[q] == novos[q - 1] for q in range(1, len(novos))):
                 avisos.append('cartão %.1f s: palavra repetida em seguida ("palavras"); a segunda não troca' % t)
         else:
-            erros.append('cartão %.1f s: use "digitado": ["linha fina", "linha amarela"] ou "palavras": ["UMA", "POR VEZ"]' % t)
+            erros.append('cartão %.1f s: use %s ou "palavras": ["UMA", "POR VEZ"]' % (
+                t, '"antes": [...], "grande": "...", "depois": "..."' if lar else '"digitado": ["linha fina", "linha amarela"]'))
             continue
         ult, ini_c = -1, None
         for q, txt in enumerate(novos):
@@ -1393,10 +1421,17 @@ def montar_plano(pr, ed, pk):
     locks = []
     for b in ed.get('blocos', []):
         t = float(b.get('t', 0))
-        tipo = b.get('tipo', 'serifa')
+        tipo = b.get('tipo', 'larga' if lar else 'serifa')
         cima, grande, baixo = b.get('cima', ''), b.get('grande', ''), b.get('baixo', '')
+        if lar and tipo != 'larga':
+            erros.append('bloco %.1f s: o estilo laranja só tem a palavra larga ("tipo": "larga", laranja; "branca": true '
+                         'para branca). A serifa é do amarelo.' % t)
+            continue
         if tipo not in ('serifa', 'larga'):
             erros.append('bloco %.1f s: "tipo" é "serifa" (amarela) ou "larga" (branca)' % t)
+            continue
+        if b.get('check') and not lar:
+            erros.append('bloco %.1f s: o check é do estilo laranja' % t)
             continue
         if not grande or (tipo == 'serifa' and not cima):
             erros.append('bloco %.1f s: falta "grande"%s' % (t, ' ou "cima" (a serifa precisa da linha fina de cima)' if tipo == 'serifa' else ''))
@@ -1420,12 +1455,16 @@ def montar_plano(pr, ed, pk):
             L['top'] = cima
         if baixo:
             L['bot'] = baixo
-        if tipo == 'larga':
+        if tipo == 'larga' and (not lar or b.get('branca')):
             L['color'] = 'white'
+        if b.get('check'):
+            L['check'] = True
         locks.append(L)
 
     pauses = []
-    for p in ed.get('pausas', []):
+    if lar and ed.get('pausas'):
+        erros.append('a pausa preta é do estilo amarelo; no laranja, a respiração vem do B-roll e do cartão')
+    for p in ([] if lar else ed.get('pausas', [])):
         if isinstance(p, (int, float)):
             at = float(p)
         else:
@@ -1460,6 +1499,57 @@ def montar_plano(pr, ed, pk):
         zooms.append({'t0': z0, 't1': z1, 's': zs, 'oy': 0})
 
     dur = pk['duration']
+    fx, pics, brolls = [], [], {}
+    if lar:
+        fx += [{'t': c['t0'], 'kind': 'ring'} for c in cards]   # onda antes de cada cartão (o motor acerta no início real)
+    elif ed.get('brolls'):
+        erros.append('B-roll é do estilo laranja; o amarelo fica no rosto de quem fala')
+    fonte_info = pr.pj.get('fontes', {}).get(pk.get('fonte') or pr.fonte_id(), {})
+    fonte_video = fonte_info.get('sdr') if fonte_info.get('sdr') and Path(fonte_info['sdr']).is_file() else fonte_info.get('source')
+    faixas_br = []
+    for n, br in enumerate(ed.get('brolls', []) if lar else []):
+        try:
+            t, ate, de = float(br['t']), float(br['ate']), float(br['de'])
+        except (KeyError, TypeError, ValueError):
+            erros.append('B-roll %d: use {"t": início no corte, "ate": fim no corte, "de": segundo do vídeo de onde vem a imagem}' % (n + 1))
+            continue
+        arq = None
+        if br.get('arquivo'):
+            arq = Path(br['arquivo']).expanduser()
+            if not arq.is_absolute() and pr.pj.get('broll'):
+                arq = Path(pr.pj['broll']) / arq
+        elif fonte_video:
+            arq = Path(fonte_video)
+        if arq is None or not arq.is_file():
+            erros.append('B-roll %.1f s: arquivo não encontrado (%s)' % (t, arq))
+            continue
+        if not (0 <= t < ate <= dur + 0.05):
+            erros.append('B-roll %.1f–%.1f s: fora do corte (0 a %.1f s) ou com fim antes do início' % (t, ate, dur))
+            continue
+        if ate - t < 0.6:
+            erros.append('B-roll %.1f s: %.1f s é rápido demais para ler a imagem (mínimo 0,6 s)' % (t, ate - t))
+            continue
+        if ate - t > 4.0:
+            avisos.append('B-roll %.1f s: %.1f s seguidos sem o rosto; a referência usa de 1 a 3 s' % (t, ate - t))
+        dur_arq = fonte_info.get('video', {}).get('duration') if not br.get('arquivo') else None
+        if dur_arq and de + (ate - t) > dur_arq + 0.05:
+            erros.append('B-roll %.1f s: "de" %.1f s passa do fim do vídeo (%.1f s)' % (t, de, dur_arq))
+            continue
+        if any(t < y and x < ate for x, y in faixas_br):
+            erros.append('B-roll %.1f–%.1f s se sobrepõe a outro B-roll' % (t, ate))
+            continue
+        if any(t < c['t0'] + 1.0 and c['t0'] < ate for c in cards):
+            avisos.append('B-roll %.1f–%.1f s encosta num cartão; o cartão cobre a imagem e o B-roll some' % (t, ate))
+        faixas_br.append((t, ate))
+        bid = 'b%d' % (n + 1)
+        brolls[bid] = {'src': round(de, 3), 'dur': round(ate - t + 0.1, 3), 'file': str(arq)}
+        if br.get('cx') is not None:
+            brolls[bid]['cx'] = float(br['cx'])
+        pics.append({'t0': t, 't1': ate, 'kind': 'broll', 'id': bid})
+        if br.get('clarao'):
+            fx.append({'t': t, 'kind': 'paper'})
+        marcas.append((round((t + ate) / 2, 2), 'broll'))
+    faixas += faixas_br   # no laranja, imagem também é destaque
     if not locks and not cards:
         erros.append('edição sem nenhum bloco nem cartão')
     if inicios and min(inicios) > 0.35:
@@ -1474,9 +1564,11 @@ def montar_plano(pr, ed, pk):
     fid = pk.get('fonte') or pr.fonte_id()
     nome = nome_arquivo(ed.get('nome') or pk['title'])
     pasta = ed.get('pasta', 'REELS')
-    plano = {'style': 'amarelo', 'key': pk['key'], 'picks': str(pr.T / 'picks.json'), 'base': str(pr.T / 'base' / (pk['key'] + '.mp4')),
-             'out': str(pr.P / pasta / (nome + '.mp4')), 'locks': locks, 'cards': cards, 'fx': [], 'pauses': pauses, 'zooms': zooms,
+    plano = {'style': estilo, 'key': pk['key'], 'picks': str(pr.T / 'picks.json'), 'base': str(pr.T / 'base' / (pk['key'] + '.mp4')),
+             'out': str(pr.P / pasta / (nome + '.mp4')), 'locks': locks, 'cards': cards, 'fx': fx, 'pauses': pauses, 'zooms': zooms,
              'audioFonte': str(pr.T / ('audio-fonte-%s.wav' % fid)), 'qaDir': str(pr.T / 'qa'), 'lufs': LUFS_ALVO}
+    if brolls:
+        plano['brolls'], plano['pics'] = brolls, pics
     pasta_sfx, tabela_sfx = sfx()
     if pasta_sfx:
         plano['sfxDir'] = pasta_sfx
@@ -1709,6 +1801,53 @@ def cmd_finalizar(a):
         print('\nHá cortes para revisar: FALTA/ATRASO/FORA se resolvem no edicao.json (texto que não bate com a fala, destaques colados); rode de novo só esses cortes. Só entregar com tudo zerado.')
         sys.exit(2)
     print('\nTudo zerado. Olhe a(s) folha(s) final(is) antes de entregar; depois escreva o LEIA-ME.md do projeto.')
+
+
+VIDEOS_BROLL = ('.mp4', '.mov', '.m4v', '.mkv', '.webm')
+
+
+def cmd_imagens(a):
+    """Folhas de contato da gravação e da pasta de B-roll: o agente vê as imagens e escolhe o "de" de cada B-roll."""
+    pr = Proj(a.projeto)
+    if a.pasta:
+        pr.pj['broll'] = str(Path(a.pasta).expanduser().resolve())
+        jsave(pr.T / 'projeto.json', pr.pj)
+    saida = pr.T / 'imagens'
+    saida.mkdir(exist_ok=True)
+    videos = []
+    for fid, f in pr.pj.get('fontes', {}).items():
+        v = f.get('sdr') if f.get('sdr') and Path(f['sdr']).is_file() else f.get('source')
+        if v and Path(v).is_file():
+            videos.append(('fonte ' + fid, Path(v), None))
+    pasta = pr.pj.get('broll')
+    if pasta and not Path(pasta).is_dir():
+        print('AVISO: a pasta de B-roll não está acessível: %s' % pasta)
+    elif pasta:
+        for v in sorted(Path(pasta).rglob('*')):
+            if v.suffix.lower() in VIDEOS_BROLL and not v.name.startswith('._'):
+                videos.append(('broll', v, str(v.relative_to(pasta))))
+    if not videos:
+        die('nenhum vídeo para mostrar: a fonte não está acessível e não há pasta de B-roll (use --pasta)')
+    n = max(4, min(a.n, 48))
+    for tipo, v, rel in videos:
+        dur = float(run(['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', v]).stdout.strip() or 0)
+        if dur <= 0:
+            print('AVISO: sem duração, pulei %s' % v)
+            continue
+        passo = dur / n
+        folha = saida / (slug(v.stem)[:60] + '.jpg')
+        if not folha.is_file() or a.refazer:
+            colunas = 6 if n > 12 else 4
+            run(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-ss', '%.3f' % (passo / 2), '-i', v, '-vf',
+                 'fps=1/%.4f,scale=320:-2,tile=%dx%d:padding=4' % (passo, colunas, -(-n // colunas)), '-frames:v', '1', '-q:v', '4', folha])
+        print('\n%s: %s (%.0f s)' % (tipo, rel or v.name, dur))
+        print('  folha: %s' % folha)
+        print('  quadros (da esquerda para a direita, linha a linha), em segundos: ' +
+              ' '.join('%.0f' % (passo / 2 + k * passo) for k in range(n)))
+        if rel:
+            print('  no edicao.json: "arquivo": "%s"' % rel)
+    print('\nUse no "brolls" do edicao.json: "de" = o segundo do quadro escolhido (B-roll da gravação, sem "arquivo") '
+          'ou com "arquivo" (caminho relativo à pasta de B-roll).')
 
 
 def cmd_folha(a):
@@ -1968,10 +2107,10 @@ def cmd_diagnostico(a):
         print('\nInstalação ok%s. Para editar um vídeo de teste inteiro (1 a 2 min, sem custo): amarelo diagnostico --teste'
               % ('' if tem_chave else ', mas sem a chave do Deepgram não há transcrição'))
         return
-    teste_completo(a.manter)
+    teste_completo(a.manter, a.estilo)
 
 
-def teste_completo(manter=False):
+def teste_completo(manter=False, estilo='amarelo'):
     """Edita um vídeo sintético de 7 s de ponta a ponta (sem transcrição paga): prova ffmpeg, OpenCV, Node, Chrome,
     fontes, motor, efeitos sonoros, volume e a checagem quadro a quadro neste computador."""
     d = Path(tempfile.mkdtemp(prefix='amarelo-teste-'))
@@ -2003,21 +2142,30 @@ def teste_completo(manter=False):
         'metadata': {'duration': 7.0, 'request_id': 'teste-sem-custo'},
         'results': {'channels': [{'alternatives': [{'words': palavras}]}],
                     'utterances': [{'start': 0.4, 'end': palavras[-1]['end'], 'speaker': 0, 'transcript': ' '.join(frase)}]}})
-    passo('iniciar', ['iniciar', str(video), '-p', str(P), '--perfil', 'padrao'], 'reaproveitada')
+    passo('iniciar', ['iniciar', str(video), '-p', str(P), '--perfil', 'padrao', '--estilo', estilo], 'reaproveitada')
     jsave(P / '_trabalho' / 'cortes.json', [{'key': 'teste', 'title': 'Teste de instalação',
                                              'spans': [{'a': 0.4, 'de': 'Este é um teste', 'ate': 'certo por aqui.'}]}])
     passo('cortar', ['cortar', '-p', str(P)], 'picks.json ok')
     passo('base', ['base', '-p', str(P)], 'base ok')
-    jsave(P / '_trabalho' / 'edicao.json', [{'key': 'teste', 'nome': '01 - Teste de instalação', 'pasta': 'REELS',
-                                             'blocos': [{'t': 0.0, 'cima': 'Este é um', 'grande': 'Teste', 'tipo': 'serifa'},
-                                                        {'t': 2.0, 'cima': 'do Editor', 'grande': 'Amarelo.', 'tipo': 'larga'}],
-                                             'cartoes': [{'t': 3.6, 'digitado': ['Tudo certo', 'por aqui.']}]}])
+    if estilo == 'laranja':   # B-roll de outro arquivo, com imagem bem diferente da fonte, para a folha provar que ele entrou
+        broll = d / 'broll-teste.mp4'
+        run(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'mandelbrot=s=1280x720:r=30', '-t', '3',
+             '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', broll])
+        ed = {'blocos': [{'t': 0.0, 'cima': 'Este é um', 'grande': 'Teste'},
+                         {'t': 2.0, 'cima': 'do Editor', 'grande': 'Amarelo.', 'check': True}],
+              'cartoes': [{'t': 3.6, 'antes': ['Tudo certo'], 'grande': 'por aqui.'}],
+              'brolls': [{'t': 1.0, 'ate': 2.0, 'de': 0.5, 'arquivo': str(broll), 'clarao': True}]}
+    else:
+        ed = {'blocos': [{'t': 0.0, 'cima': 'Este é um', 'grande': 'Teste', 'tipo': 'serifa'},
+                         {'t': 2.0, 'cima': 'do Editor', 'grande': 'Amarelo.', 'tipo': 'larga'}],
+              'cartoes': [{'t': 3.6, 'digitado': ['Tudo certo', 'por aqui.']}]}
+    jsave(P / '_trabalho' / 'edicao.json', [dict({'key': 'teste', 'nome': '01 - Teste de instalação', 'pasta': 'REELS'}, **ed)])
     passo('previa', ['previa', '-p', str(P)], 'prévia ok')
     saida = passo('finalizar', ['finalizar', '-p', str(P)], 'PRONTO')
     for l in saida.splitlines():
         if 'x1920' in l or 'checagem quadro a quadro' in l or 'render em' in l:
             print('       ' + l.strip())
-    print('\nTESTE OK em %.0f s: este computador edita no estilo amarelo de ponta a ponta.' % (time.time() - t0))
+    print('\nTESTE OK em %.0f s: este computador edita no estilo %s de ponta a ponta.' % (time.time() - t0, estilo))
     if manter:
         print('pasta do teste mantida: %s' % d)
     elif not apagar_pasta(d):
@@ -2050,6 +2198,8 @@ def main():
     p.add_argument('videos', nargs='+')
     p.add_argument('-p', '--projeto', help='pasta do projeto (padrão: pasta de entregas do perfil ou ao lado do vídeo)')
     p.add_argument('--perfil', help='nome de um perfil (padrão: padrao)')
+    p.add_argument('--estilo', choices=ESTILOS, help='estilo da edição (padrão: o do perfil, ou amarelo)')
+    p.add_argument('--broll', help='pasta com vídeos de B-roll para o estilo laranja')
     p.add_argument('--nome', help='nome curto do projeto')
     p.add_argument('--canal', choices=['esquerdo', 'direito', 'ambos'], help='força o canal do áudio')
     p.add_argument('--retranscrever', action='store_true')
@@ -2089,6 +2239,10 @@ def main():
     p.add_argument('--inicio', type=float)
     p.add_argument('--fim', type=float)
     p.add_argument('--recorte', help='x0,y0,x1,y1 em frações do quadro; amplia só essa região')
+    p = novo('imagens', cmd_imagens, 'folhas de contato da gravação e da pasta de B-roll (estilo laranja)')
+    p.add_argument('--pasta', help='pasta com vídeos de B-roll (fica guardada no projeto)')
+    p.add_argument('--n', type=int, default=24, help='quadros por vídeo (4 a 48, padrão 24)')
+    p.add_argument('--refazer', action='store_true')
     p = novo('limpar', cmd_limpar, 'apaga o cache de quadros')
     p.add_argument('--tudo', action='store_true', help='apaga também bases, áudios e versões anteriores (só depois da aprovação)')
     p = novo('configurar', cmd_configurar, 'guarda a chave da transcrição (Deepgram) e mostra a configuração')
@@ -2100,6 +2254,7 @@ def main():
     p = novo('diagnostico', cmd_diagnostico, 'confere a instalação')
     p.add_argument('--teste', action='store_true', help='edita um vídeo de teste inteiro (sem custo)')
     p.add_argument('--manter', action='store_true', help='não apaga a pasta do teste')
+    p.add_argument('--estilo', choices=ESTILOS, default='amarelo', help='estilo do vídeo de teste')
     a = ap.parse_args()
     if not getattr(a, 'fn', None):
         ap.print_help()
