@@ -38,3 +38,15 @@ Gerado por `rodar_rodada.py` em 05/12/2026 23:18. Hipótese em `HIPOTESE.md`. Le
 
 - Nota: a candidata **piorou** a nota (mais de 0,25 abaixo): não adotar sem entender.
 - Regra do PLAYBOOK: adotar só se não piorar nenhum critério; a decisão final é do Paulo.
+
+## Repontuação em 06/12 (regra de fim de frase corrigida)
+
+O critério contava como meio de frase o corte que tirava a muleta final ("…pronto, não é?") e a vírgula que o Deepgram pôs antes de frase nova. Com a regra corrigida (`fecha_frase`, commit no ramo `fix/fim-de-frase`), sem rodar os agentes de novo:
+
+| | controle | candidata |
+|---|---|---|
+| termina em fim de frase (antes) | 7/12 = 58% | 3/12 = 25% |
+| termina em fim de frase (agora) | 11/12 = 92% | 8/12 = 67% |
+| nota média (conta: +1,5 por corte que passou a valer) | ~9,88 | ~9,51 |
+
+A conclusão não muda: a candidata continua pior. Falhas que sobraram, reais: "bateu, passou, | você está." (1 controle, 2 candidata), "no direct | não é, manda mensagem aqui" e "conectorzinho do e-mail, | já já fez isso, já viu?" (candidata).
