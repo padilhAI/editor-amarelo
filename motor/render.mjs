@@ -64,8 +64,15 @@ for (const [id, b] of Object.entries(plan.brolls || {})) {
   const dir = path.join(work, 'broll-' + id); fs.mkdirSync(dir, { recursive: true });
   if (fs.readdirSync(dir).length === 0) {
     const cx = b.cx ?? 0.5;
-    run(FF, ['-v', 'error', '-ss', String(b.src), '-t', String(b.dur), '-i', b.file || plan.fonte, '-vf',
-      `crop=ih*9/16:ih:(iw-ih*9/16)*${cx}:0,scale=1080:1920:flags=lanczos,fps=${fn}/${fd}`, '-q:v', '2', path.join(dir, '%05d.jpg')]);
+    const quadro = `crop=ih*9/16:ih:(iw-ih*9/16)*${cx}:0,scale=1080:1920:flags=lanczos,fps=${fn}/${fd}`;
+    // 06/12/2026: o B-roll da mesma gravação leva o mesmo LUT da base, senão a cor muda no corte
+    const lutNome = plan.lut?.file ? path.basename(plan.lut.file) : null;
+    const filtro = lutNome
+      ? ['-filter_complex', `[0:v]${quadro},format=gbrp,split[a][b];[b]lut3d=file=${lutNome}[l];[a][l]blend=all_mode=normal:all_opacity=${Number(plan.lut.opacidade ?? 1)},format=yuv420p[v]`, '-map', '[v]']
+      : ['-vf', quadro];
+    const rb = spawnSync(FF, ['-v', 'error', '-ss', String(b.src), '-t', String(b.dur), '-i', path.resolve(b.file || plan.fonte), ...filtro,
+      '-q:v', '2', path.resolve(dir, '%05d.jpg')], { encoding: 'utf8', cwd: lutNome ? path.dirname(path.resolve(plan.lut.file)) : undefined, maxBuffer: 1 << 28 });
+    if (rb.status !== 0) throw new Error(`extração do B-roll ${id} falhou\n` + (rb.stderr || '').slice(-2000));
   }
   brolls[id] = { pat: pathToFileURL(dir).href + '/%05d.jpg', n: fs.readdirSync(dir).filter(f => f.endsWith('.jpg')).length };
 }
