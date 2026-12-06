@@ -49,9 +49,31 @@ SILENCIO_PADRAO = 0.8                                   # pausa entre palavras m
 DEEPGRAM_USD_MIN = 0.0043                               # tabela nova-3 pré-gravado, deepgram.com/pricing, consultada em 02/12/2026
 PAUSA_PRETA = 0.75
 LUFS_ALVO = -14     # volume final; o motor mede e corrige (plano "lufs")
+FIM_DE_FRASE = re.compile(r'[.!?…]["\')\]]*$')
+# Muleta que fecha a frase logo depois do corte ("está pronto, não é?"): o agente a tira de propósito (passo 3).
+MULETA_FINAL = re.compile(r'(?:né|tá|está|entendeu|certo|sabe|viu|beleza|ok|não é|tá bom|tá certo|concorda)[?!.…]',
+                          re.I)
+PAUSA_FRASE_NOVA = 0.3   # pausa (s) que, seguida de maiúscula, marca frase nova onde a transcrição pôs vírgula
 
 
 # ---------------------------------------------------------------- utilidades
+def fecha_frase(ultima, W, i):
+    """O corte termina onde a ideia termina? `ultima` é a última palavra do corte (com pontuação), `W` as palavras da
+    fonte e `i` o índice dela em `W`. Vale também quando o que vem depois é só uma muleta fechando a frase
+    ("…pronto, não é?") ou quando a fala seguinte abre frase nova, com maiúscula depois de pausa, e a vírgula foi
+    erro da transcrição."""
+    if FIM_DE_FRASE.search(ultima) or i + 1 >= len(W):
+        return True
+    seg = W[i + 1:i + 4]
+    texto = [w.get('punctuated_word', w['word']) for w in seg]
+    if MULETA_FINAL.fullmatch(' '.join(texto[:1])) or MULETA_FINAL.fullmatch(' '.join(texto[:2])) \
+            or MULETA_FINAL.fullmatch(' '.join(texto[:3])):
+        return True
+    letras = re.sub(r'\W', '', texto[0])
+    abre = letras[:1].isupper() and (len(letras) == 1 or not letras.isupper())   # "Por" sim, "IA" não
+    return abre and seg[0]['start'] - W[i]['end'] >= PAUSA_FRASE_NOVA
+
+
 def die(msg):
     print('ERRO: ' + msg)
     sys.exit(1)
@@ -843,7 +865,8 @@ def cmd_cortar(a):
         for f in feitas:
             print('   correção: ' + f)
         ws = [w['word'] for w in pk.get('words', [])]
-        if ws and not re.search(r'[.!?…]["\')\]]*$', ws[-1]):
+        ult = pk['words'][-1] if ws else None
+        if ult and not fecha_frase(ult['word'], pr.palavras(pk['fonte']), ult.get('id_fim', ult['id'])):
             print('   AVISO: o corte termina no meio da frase ("… %s"). Estenda o último trecho até o fim da frase '
                   'ou corte antes dela, salvo se for de propósito.' % ' '.join(ws[-4:]))
     print('\nPróximo passo: rodar "amarelo base -p ..." (pode ser em segundo plano) e escrever %s' % (pr.T / 'edicao.json'))

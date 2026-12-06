@@ -9,16 +9,17 @@ Uso:  pontuar.py PROJETO [PROJETO ...] [--json] [--sem-verificador]
 import argparse
 import json
 import os
-import re
 import subprocess
 import sys
 from pathlib import Path
 
 AQUI = Path(__file__).resolve().parent
+sys.path.insert(0, str(AQUI.parent))
+from amarelo import FIM_DE_FRASE, fecha_frase  # noqa: E402  (a mesma regra do aviso do "cortar")
+
 VERIFICADOR = AQUI.parent.parent / 'verificar-final' / 'verificar_final.py'
 PY_BASE = '/Users/voce/Documents/IA/projetos/pad-cut-ai/.venv/bin/python'   # tem numpy (tremor)
 
-FIM_DE_FRASE = re.compile(r'[.!?…]["\')\]]*$')
 DUR_MIN, DUR_MAX = 15.0, 90.0
 
 # critério: (peso, descrição). Soma 10.
@@ -26,7 +27,7 @@ CRITERIOS = {
     'entregue_pronto': (3.0, 'final existe e o finalizar deu PRONTO (faltando/atrasadas/fora da área = 0)'),
     'verificador_ok': (2.0, 'verificador do vídeo final sem PROBLEMA (barras, tremor, congelado, pausa, pico, abertura)'),
     'gancho_no_quadro_0': (1.5, 'primeiro bloco de texto em t=0 (frase-gancho na tela desde o primeiro quadro)'),
-    'termina_em_fim_de_frase': (1.5, 'a última palavra do corte fecha frase (. ! ? …)'),
+    'termina_em_fim_de_frase': (1.5, 'a última palavra fecha frase (. ! ? …), ou depois dela só vem muleta ou frase nova'),
     'comeca_em_inicio_de_frase': (1.0, 'a primeira palavra abre frase (maiúscula, ou a palavra anterior na fala fecha frase)'),
     'duracao_ok': (1.0, 'duração entre %d e %d s' % (DUR_MIN, DUR_MAX)),
 }
@@ -38,14 +39,14 @@ def jload(p):
 
 
 def palavras_da_fonte(T, fid):
-    """Lista de palavras da transcrição Deepgram da fonte (para ver a palavra anterior ao começo do corte)."""
+    """Palavras da transcrição Deepgram da fonte (para ver o que vem antes e depois do corte)."""
     tj = T / ('transcricao-%s.json' % fid)
     if not tj.is_file():
         return None
     d = jload(tj)
     try:
         alt = d['results']['channels'][0]['alternatives'][0]
-        return [w.get('punctuated_word') or w.get('word') for w in alt['words']]
+        return alt['words']
     except (KeyError, IndexError):
         return None
 
@@ -90,18 +91,25 @@ def pontuar(P, usar_verificador=True):
         blocos = (eds.get(key) or {}).get('blocos') or []
         c['criterios']['gancho_no_quadro_0'] = bool(blocos) and float(blocos[0].get('t', 99)) <= 0.05
         ws = [w['word'] for w in pk.get('words', [])]
-        c['criterios']['termina_em_fim_de_frase'] = bool(ws) and bool(FIM_DE_FRASE.search(ws[-1]))
+        fid = pk.get('fonte')
+        if fid not in fontes_cache:
+            fontes_cache[fid] = palavras_da_fonte(T, fid)
+        fonte = fontes_cache[fid]
+        ult = pk['words'][-1] if ws else {}
+        i_ult = ult.get('id_fim', ult.get('id'))
+        if fonte and isinstance(i_ult, int):
+            fecha = fecha_frase(ws[-1], fonte, i_ult)
+        else:   # sem a transcrição da fonte, só a pontuação da última palavra
+            fecha = bool(ws) and bool(FIM_DE_FRASE.search(ws[-1]))
+        c['criterios']['termina_em_fim_de_frase'] = fecha
         if ws and not c['criterios']['termina_em_fim_de_frase']:
             c['notas'].append('termina em "%s"' % ' '.join(ws[-4:]))
         comeca = bool(ws) and ws[0][:1].isupper()
         if ws and not comeca:
-            fid = pk.get('fonte')
-            if fid not in fontes_cache:
-                fontes_cache[fid] = palavras_da_fonte(T, fid)
-            fonte = fontes_cache[fid]
             wid = pk['words'][0].get('id')
             if fonte and isinstance(wid, int) and 0 < wid <= len(fonte):
-                comeca = bool(FIM_DE_FRASE.search(fonte[wid - 1] or ''))
+                ant = fonte[wid - 1]
+                comeca = bool(FIM_DE_FRASE.search(ant.get('punctuated_word') or ant.get('word') or ''))
         c['criterios']['comeca_em_inicio_de_frase'] = comeca
         if ws and not comeca:
             c['notas'].append('começa em "%s"' % ' '.join(ws[:4]))
