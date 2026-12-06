@@ -1654,7 +1654,8 @@ def cmd_previa(a):
 
 
 # ---------------------------------------------------------------- finalizar
-def conferir(arq):
+def conferir(arq, sem_rosto=()):
+    """sem_rosto: trechos (início, fim) do corte final em que a tela não é o enquadramento do rosto (B-roll)."""
     info = json.loads(run(['ffprobe', '-v', 'error', '-show_streams', '-show_format', '-of', 'json', arq]).stdout)
     v = next(s for s in info['streams'] if s['codec_type'] == 'video')
     au = next((s for s in info['streams'] if s['codec_type'] == 'audio'), None)
@@ -1676,21 +1677,23 @@ def conferir(arq):
     resumo = '%sx%s, %.2f fps, %.1f s, %.1f MB, áudio %s LUFS (E %s / D %s dB)' % (
         v['width'], v['height'], float(Fraction(v['r_frame_rate'])), dur, Path(arq).stat().st_size / 1e6, lufs,
         '%.0f' % rms[0] if rms else '?', '%.0f' % rms[1] if len(rms) > 1 else '?')
-    vp, va = verificar_final(arq)
+    vp, va = verificar_final(arq, sem_rosto)
     problemas += vp
     if va:
         resumo += ' | avisos: ' + '; '.join(va)
     return dur, resumo, problemas
 
 
-def verificar_final(arq):
+def verificar_final(arq, sem_rosto=()):
     """Verificador comum de vídeo final (ferramentas/video/verificar-final): barras pretas, tremor, imagem
     congelada, pausa longa, áudio estourado e abertura preta. Roda no Python da base (tem numpy, para o tremor).
-    Instalação sem o verificador (pacote em outra máquina): segue sem ele, com aviso."""
+    Instalação sem o verificador (pacote em outra máquina): segue sem ele, com aviso. Os trechos sem_rosto
+    (B-roll) ficam fora da medida de tremor: o movimento da imagem de apoio não é o acompanhamento do rosto."""
     script = Path(__file__).resolve().parent.parent / 'verificar-final' / 'verificar_final.py'
     if not script.is_file():
         return [], ['verificador comum ausente nesta instalação (barras, tremor, congelado, pausa e pico não conferidos)']
-    r = run([python_base(), '-I', str(script), '--json', arq], check=False)
+    extra = ['--ignorar-tremor', ','.join('%.2f-%.2f' % (a, b) for a, b in sem_rosto)] if sem_rosto else []
+    r = run([python_base(), '-I', str(script), '--json'] + extra + [arq], check=False)
     try:
         j = json.loads(r.stdout.strip().split('\n')[-1])
     except (ValueError, IndexError):
@@ -1769,7 +1772,7 @@ def cmd_finalizar(a):
             print('   versão anterior guardada: %s' % g)
         qa = re.search(r'QA .*?: (\d+) quadros, (\d+) palavras, faltando (\d+), atrasadas (\d+), fora da área segura (\d+)', out)
         detalhes = [l.strip() for l in out.split('\n') if re.match(r'^\s*(FALTA|ATRASO|FORA DA ÁREA SEGURA)', l) or 'AVISO' in l or 'não bate' in l]
-        dur, resumo, problemas = conferir(plano['out'])
+        dur, resumo, problemas = conferir(plano['out'], [(p['t0'], p['t1']) for p in plano.get('pics', []) if p.get('kind') == 'broll'])
         if not qa:
             problemas.append('a checagem quadro a quadro não rodou')
         elif any(int(x) for x in qa.groups()[2:]):
