@@ -3,6 +3,7 @@
 Ferramenta do agente `editor-amarelo` (criada em 02/12/2026): recebe um vídeo de fala (curto ou de 40 min+), acha os cortes e entrega reels 9:16 no **estilo amarelo**, com checagem quadro a quadro. Desde 02/12/2026 esta pasta é também a **fonte do pacote** que vai para outras pessoas (Mac e Windows).
 
 - **Manual da ferramenta** (fluxo, `cortes.json`, `edicao.json`, perfis, regras): `MANUAL.md` — é o mesmo que vai no pacote.
+- **Controle de versão (desde 05/12/2026):** git, com remoto privado em https://github.com/padilhAI/editor-amarelo. Antes de mudar algo, faça um commit; para voltar, use `git log` e `git restore`. Não crie mais cópias `.bak` (o `.gitignore` já as ignora). O histórico de 02 a 04/12 foi reconstruído a partir das antigas cópias `.bak`.
 - **Pedidos prontos** (com a prova embutida) e o comando para deixar rodando de madrugada (`noite.sh`): `PEDIDOS-RAPIDOS.md`.
 - **Como chamar:** numa sessão do Claude Code, "edita esse vídeo no estilo amarelo: <caminho>", `@agent-editor-amarelo <pedido>`, ou `claude --agent editor-amarelo`.
 
