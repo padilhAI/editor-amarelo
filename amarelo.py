@@ -2179,6 +2179,20 @@ def teste_completo(manter=False, estilo='amarelo'):
 
 
 # ---------------------------------------------------------------- linha de comando
+def cmd_parada(a):
+    """Hook de parada do agente (cabeçalho do agente): sai com 2 e a lista se um corte do trabalho ficou REVISAR.
+    Passa por aqui para usar o Python da instalação em qualquer sistema. Erro do hook nunca bloqueia."""
+    import importlib.util
+    try:
+        spec = importlib.util.spec_from_file_location('sem_revisar', str(Path(__file__).resolve().parent / 'hooks' / 'sem-revisar-ao-parar.py'))
+        hook = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(hook)
+        codigo = hook.main()
+    except Exception:
+        codigo = 0
+    sys.exit(codigo)
+
+
 def main():
     for fluxo in (sys.stdout, sys.stderr):   # acentos e ✂ também no terminal do Windows
         try:
@@ -2196,7 +2210,7 @@ def main():
     def novo(nome, fn, ajuda):
         p = sub.add_parser(nome, help=ajuda)
         p.set_defaults(fn=fn)
-        if nome not in ('iniciar', 'configurar', 'diagnostico', 'onde'):
+        if nome not in ('iniciar', 'configurar', 'diagnostico', 'onde', 'parada'):
             p.add_argument('-p', '--projeto', required=True)
         return p
 
@@ -2257,6 +2271,7 @@ def main():
     p.add_argument('--busca', help='pasta do projeto busca-transcricoes (ativa o comando buscar)')
     p.add_argument('--mostrar', action='store_true')
     novo('onde', cmd_onde, 'pastas, perfis, manual e aprendizados deste computador')
+    novo('parada', cmd_parada, 'uso interno: hook de parada do agente (lê o evento do Claude Code na entrada)')
     p = novo('diagnostico', cmd_diagnostico, 'confere a instalação')
     p.add_argument('--teste', action='store_true', help='edita um vídeo de teste inteiro (sem custo)')
     p.add_argument('--manter', action='store_true', help='não apaga a pasta do teste')

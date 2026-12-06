@@ -8,7 +8,7 @@ hooks:
   Stop:
     - hooks:
         - type: command
-          command: 'h="$HOME/Documents/IA/ferramentas/video/editor-amarelo/hooks/sem-revisar-ao-parar.py"; [ -f "$h" ] || exit 0; exec /usr/bin/python3 "$h"'
+          command: 'a="$HOME/.editor-amarelo/amarelo"; [ -f "$a" ] || exit 0; exec "$a" parada'
           timeout: 300
 ---
 

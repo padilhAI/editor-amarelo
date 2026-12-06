@@ -32,6 +32,7 @@ ARQUIVOS = {
     'verificar-final/verificar_final.py': 'app/verificar-final/verificar_final.py',
     'MANUAL.md': 'app/MANUAL.md',
     'agente/editor-amarelo.md': 'app/agente/editor-amarelo.md',
+    'hooks/sem-revisar-ao-parar.py': 'app/hooks/sem-revisar-ao-parar.py',
     'perfis/padrao.json': 'app/perfis/padrao.json',
     'enquadramento/__init__.py': 'app/enquadramento/__init__.py',
     'enquadramento/proc.py': 'app/enquadramento/proc.py',

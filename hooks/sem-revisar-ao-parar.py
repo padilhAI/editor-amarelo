@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Hook de parada do Editor Amarelo (Stop no cabeçalho do agente, que vira SubagentStop).
+"""Hook de parada do Editor Amarelo (Stop no cabeçalho do agente, que vira SubagentStop), chamado por "amarelo parada".
 
 Acha as pastas de projeto na transcrição do agente (a linha "PROJETO: <pasta>" que o amarelo imprime), roda
 "amarelo estado -p P" em cada uma e, se algum corte estiver REVISAR (ou DESATUALIZADO com a base presente), devolve código 2: o agente
@@ -49,10 +49,9 @@ def projetos(transcricao):
 
 
 def amarelo():
-    instalado = Path.home() / '.editor-amarelo' / 'amarelo'
-    if instalado.is_file():
-        return [str(instalado)]
-    return [sys.executable, str(AQUI.parent / 'amarelo.py')]
+    # Roda dentro do "amarelo parada": o mesmo Python, com o mesmo isolamento (-E -s) da instalação.
+    flags = (['-E'] if sys.flags.ignore_environment else []) + (['-s'] if sys.flags.no_user_site else [])
+    return [sys.executable] + flags + [str(AQUI.parent / 'amarelo.py')]
 
 
 def main():
