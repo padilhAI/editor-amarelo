@@ -7,7 +7,7 @@ Nos exemplos, `amarelo` é o comando instalado na pasta do usuário: `~/.editor-
 ## Fluxo (6 comandos)
 
 ```
-amarelo iniciar "<video>" [--perfil NOME]   # áudio (confere os canais), transcrição (Deepgram), texto com tempos
+amarelo iniciar "<video>" [--perfil NOME] [--estilo amarelo|laranja] [--broll PASTA]   # áudio, transcrição (Deepgram), texto com tempos
 #   -> ler _trabalho/transcricao-<id>.txt e escrever _trabalho/cortes.json
 amarelo cortar -p "<projeto>"               # picks.json + falas no tempo do corte
 amarelo base -p "<projeto>"                 # base 9:16 com close no rosto + quadros (pode rodar em segundo plano)
@@ -23,10 +23,11 @@ Outros:
 - `palavras -p P INICIO FIM`: palavras da fonte com tempo (`<1.2>` = silêncio, `[S1]` = outro falante).
 - `buscar -p P "assunto" [-k 5] [--fonte ID]`: trechos da transcrição sobre um assunto, pelo significado (acha "quanto cobra" mesmo que a fala diga "o preço é"). Roda no computador, sem custo. Precisa do projeto busca-transcricoes: `configurar --busca PASTA`.
 - `falas -p P [key] [--palavras]`: falas do corte no tempo do corte.
+- `imagens -p P [--pasta PASTA] [--n 24]`: estilo laranja. Folhas de contato da gravação e de cada vídeo da pasta de B-roll, com o segundo de cada quadro, para escolher o `"de"` de cada B-roll. `--pasta` fica guardada no projeto.
 - `estado -p P`: situação de cada corte — PRONTO, REVISAR (com o problema), DESATUALIZADO (o corte ou a base mudou depois do render) ou SEM FINAL — e o resultado da checagem de enquadramento.
 - `folha -p P <key> [--de base|final] [--n 24] [--inicio s --fim s] [--recorte x0,y0,x1,y1]`: folha de contato sob medida. O recorte amplia uma região (frações do quadro), por exemplo uma TV ao fundo, para ver se dá para ler o que está nela.
 - `configurar --deepgram CHAVE` (ou `--deepgram -` para digitar sem aparecer no histórico), `--workers N`, `--mostrar`.
-- `diagnostico [--teste]`: confere cada peça da instalação; com `--teste`, edita um vídeo de teste de 7 s de ponta a ponta, sem custo.
+- `diagnostico [--teste] [--estilo laranja]`: confere cada peça da instalação; com `--teste`, edita um vídeo de teste de 7 s de ponta a ponta, sem custo.
 
 ## cortes.json (o que entra em cada corte)
 
@@ -75,6 +76,34 @@ Tempos = **tempo do corte** (os que o `cortar`/`falas` mostram). Servem só para
 - O que não estiver em bloco nem cartão vira legenda corrida sozinho (1–2 palavras por vez). Nada de trilha: só voz e efeitos sonoros.
 - `nome`: nome do arquivo final (sem `:` nem parênteses); `pasta`: `REELS` ou `STORIES`.
 
+## Estilo laranja (mesmo fluxo, outro edicao.json)
+
+O estilo vem de `iniciar --estilo laranja` ou do campo `"estilo": "laranja"` do perfil; fica guardado no projeto. O motor e a checagem são os mesmos. Muda o `edicao.json`:
+
+```json
+[
+ {"key": "r1-socios", "nome": "01 - Pros sócios", "pasta": "REELS",
+  "blocos": [
+   {"t": 0.0,  "cima": "Fui mostrar", "grande": "Pros sócios", "baixo": "o produto"},
+   {"t": 12.1, "cima": "Teve que", "grande": "Construir", "baixo": "tudo aqui", "check": true}
+  ],
+  "cartoes": [
+   {"t": 7.8, "antes": ["precisa de", "pelo menos"], "grande": "1 milhão", "depois": "de reais"}
+  ],
+  "brolls": [
+   {"t": 1.9, "ate": 3.0, "de": 92.0, "clarao": true},
+   {"t": 11.3, "ate": 13.5, "de": 4.0, "arquivo": "fabrica.mp4"}
+  ],
+  "zooms": [[15.0, 17.2, 1.12]]}
+]
+```
+
+- `blocos`: sempre a palavra larga, em laranja (`"branca": true` para branca). Três linhas: `cima` (fina, à esquerda), `grande`, `baixo` (fina, à direita). `"check": true` põe o check laranja no canto da palavra (use na conclusão ou no resultado, não em todo bloco). A serifa não existe no laranja.
+- `cartoes`: fundo marrom. `antes` = rótulos brancos, um por vez; `grande` = a palavra laranja; `depois` = rótulo que fica embaixo dela. Também vale `palavras`. `digitado` não existe no laranja. A onda circular antes de cada cartão é automática.
+- `brolls`: imagem cobrindo a fala, com a legenda por cima. `t` e `ate` no tempo do corte (0,6 a 4 s; a referência usa 1 a 3); `de` = segundo do vídeo de onde vem a imagem: da própria gravação (sem `arquivo`) ou de um vídeo da pasta de B-roll (`arquivo`, relativo à pasta). `"clarao": true` abre com o clarão de papel. `"cx"` (0 a 1) escolhe a parte de um vídeo horizontal (0,5 = centro). O LUT do perfil vale também no B-roll.
+- `pausas` não existem no laranja (a pausa preta é do amarelo).
+- B-roll da própria gravação só onde não aparece o rosto falando: senão a boca não bate com a voz.
+
 ## Perfis (o que vale para os vídeos de uma pessoa)
 
 Um perfil é um arquivo `NOME.json` na pasta `perfis` da pasta do usuário (`~/.editor-amarelo/perfis/`). Usa-se com `amarelo iniciar ... --perfil NOME`. Sem `--perfil`, vale o `padrao` (sem cor, entrega ao lado do vídeo). Todos os campos são opcionais:
@@ -86,6 +115,7 @@ Um perfil é um arquivo `NOME.json` na pasta `perfis` da pasta do usuário (`~/.
  "entregas": "/Users/voce/Videos/Maria",
  "lut": {"file": "luts/minha-cor.cube", "opacidade": 0.8},
  "idioma": "pt-BR",
+ "estilo": "amarelo",
  "regras": [
   "Só trecho em que ela ensina; nada de bastidor.",
   "Não citar nome de cliente."
@@ -98,6 +128,7 @@ Um perfil é um arquivo `NOME.json` na pasta `perfis` da pasta do usuário (`~/.
 ```
 
 - `quando`: aparece no `amarelo onde`; é por ele que o agente escolhe o perfil.
+- `estilo`: `amarelo` (padrão) ou `laranja`; o `iniciar --estilo` vale por cima.
 - `entregas`: pasta onde os projetos dessa pessoa são criados (se não existir, o projeto fica ao lado do vídeo). No Windows, escreva as barras dobradas (`"C:\\Videos\\Maria"`) ou para a frente (`"C:/Videos/Maria"`).
 - `lut`: arquivo `.cube` de cor aplicado ao vídeo; caminho relativo parte da pasta do usuário (ponha o arquivo em `~/.editor-amarelo/luts/`). `opacidade` de 0 a 1.
 - `idioma`: idioma da fala para a transcrição (padrão `pt-BR`). O estilo foi feito e testado em português.

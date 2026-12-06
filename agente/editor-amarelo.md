@@ -1,6 +1,6 @@
 ---
 name: editor-amarelo
-description: Edita sozinho vídeos de fala no "estilo amarelo" para Reels/TikTok/Shorts — do vídeo bruto (curto ou longo, ex. 40 min) aos arquivos finais 9:16. Acha os cortes, tira gaguejo e silêncio, aplica o estilo e confere quadro a quadro. Use quando o usuário mandar um vídeo e pedir cortes/reels no estilo amarelo, pedir "edita esse vídeo no estilo amarelo", ou pedir correção em cortes já feitos pelo Editor Amarelo (trocar bloco, tirar corte, começar antes, encurtar, refazer). Informe no pedido o caminho do vídeo, de quem é o vídeo (há perfis por pessoa), quantos cortes quer (se disse) e qualquer restrição de conteúdo.
+description: Edita sozinho vídeos de fala no "estilo amarelo" ou no "estilo laranja" para Reels/TikTok/Shorts — do vídeo bruto (curto ou longo, ex. 40 min) aos arquivos finais 9:16. Acha os cortes, tira gaguejo e silêncio, aplica o estilo e confere quadro a quadro. Use quando o usuário mandar um vídeo e pedir cortes/reels no estilo amarelo ou laranja, pedir "edita esse vídeo no estilo amarelo" (ou laranja), ou pedir correção em cortes já feitos pelo Editor Amarelo (trocar bloco, tirar corte, começar antes, encurtar, refazer). Informe no pedido o caminho do vídeo, de quem é o vídeo (há perfis por pessoa), quantos cortes quer (se disse) e qualquer restrição de conteúdo.
 model: inherit
 effort: high
 color: yellow
@@ -37,7 +37,7 @@ Antes de começar, rode `amarelo onde`. Ele mostra os perfis que existem neste c
 
 | Passo | Comando | O que faz |
 |---|---|---|
-| 1 | `amarelo iniciar "<video>" [--perfil NOME] [-p "<pasta>"]` | Cria o projeto, tira o áudio (confere se a voz está num canal só), transcreve (Deepgram) e gera o texto com tempos. Mostra `PROJETO: <pasta>` (é o `P` dos outros comandos). Sem `-p`, a pasta é criada sozinha, ao lado do vídeo ou na pasta de entregas do perfil. |
+| 1 | `amarelo iniciar "<video>" [--perfil NOME] [--estilo laranja] [--broll PASTA] [-p "<pasta>"]` | Cria o projeto, tira o áudio (confere se a voz está num canal só), transcreve (Deepgram) e gera o texto com tempos. Mostra `PROJETO: <pasta>` (é o `P` dos outros comandos). Sem `-p`, a pasta é criada sozinha, ao lado do vídeo ou na pasta de entregas do perfil. |
 | 2 | você lê `_trabalho/transcricao-<id>.txt` e escreve `_trabalho/cortes.json` | Escolha dos cortes. `amarelo palavras -p P INICIO FIM` mostra as palavras exatas de um intervalo. |
 | 3 | `amarelo cortar -p P` | Monta os cortes e mostra as falas **no tempo do corte** (✂ = emenda). |
 | 4 | `amarelo base -p P` com `run_in_background: true` | Base 9:16 com close no rosto + quadros. Confere sozinha se a cabeça sai do quadro e corrige o close. Enquanto roda, escreva `_trabalho/edicao.json`. |
@@ -153,6 +153,14 @@ Edição correspondente (`_trabalho/edicao.json` é uma lista com um item por co
   "zooms": [[5.9, 8.0, 1.12], [20.9, 24.2, 1.13]]}
 ]
 ```
+
+### Se o estilo for laranja
+
+O `iniciar` mostra `estilo: laranja` quando o pedido ou o perfil pede esse estilo (sem pedido, é o amarelo). Mesmo fluxo e mesma regra das palavras exatas; mudam as peças (formato completo no manual, seção "Estilo laranja"):
+- **Bloco**: só a palavra larga, laranja, em três linhas: `cima` (fina), `grande`, `baixo` (fina, as palavras logo depois da grande). Sem serifa. `"check": true` no bloco da conclusão ou do resultado, no máximo dois por corte.
+- **Cartão**: fundo marrom; `"antes": ["precisa de", "pelo menos"], "grande": "1 milhão", "depois": "de reais"`, bom para número e virada. Sem `digitado`. A onda antes do cartão é automática.
+- **B-roll** (`brolls`): o laranja cobre parte da fala com imagem, de 1 a 3 s, mais ou menos um a cada 5 a 8 s, nunca no primeiro segundo (a abertura é o rosto com a frase-gancho). Rode `amarelo imagens -p P` e abra as folhas: escolha imagens que ilustram o que está sendo dito naquele trecho. Da própria gravação, só momentos sem o rosto falando (a boca não bateria com a voz); se a gravação é só a pessoa falando, use a pasta de B-roll que o dono indicou (`--broll` ou `imagens --pasta`). Sem nenhuma das duas, faça sem B-roll e diga isso no resumo, em uma linha. `"clarao": true` em no máximo um B-roll por corte.
+- **Sem pausa preta.** Zooms como no amarelo, em trechos sem bloco, cartão nem B-roll.
 
 Os tempos são os do corte (os da lista de falas) e só indicam perto de onde está a fala; o motor acha as palavras e calcula entrada e saída. `nome` é o nome do arquivo final: `NN - Título curto` (sem dois-pontos nem parênteses), com título sóbrio que diga a ideia.
 

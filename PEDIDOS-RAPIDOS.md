@@ -7,6 +7,11 @@ Formato da Lauren Tan: curto, sem cerimônia, e **sempre dizendo como provar o r
 edita no estilo amarelo: <caminho do vídeo>. perfil <cliente>. <3> reels. fora: <dados da cliente / nomes / valores>.
 antes de renderizar, me diz em uma linha o gancho de cada corte.
 ```
+No estilo laranja (B-roll da pasta indicada; sem pasta, sai sem B-roll e o resumo avisa):
+```
+edita no estilo laranja: <caminho do vídeo>. b-roll em <pasta>. <3> reels.
+me mostra a folha de prévia de cada corte com os B-rolls marcados antes de renderizar.
+```
 Para deixar rodando de madrugada e revisar de manhã:
 ```
 ~/Documents/IA/ferramentas/video/editor-amarelo/noite.sh "<caminho do vídeo>" "<3 reels, sem dados da cliente>" cliente
