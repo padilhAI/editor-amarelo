@@ -13,7 +13,7 @@ Ferramenta do agente `editor-amarelo` (criada em 02/12/2026): recebe um vídeo d
 - O `local.json` desta máquina aponta para `motor/` e para sete efeitos originais em `sons-locais/`, com os volumes e pontos de ataque do motor de produção. O enquadramento usa o Pad Cut AI local. O pacote distribuído usa os sons sintetizados de `sfx/`.
 - Agente: `agente/editor-amarelo.md` (texto genérico, `model: inherit`). O `./instalar.sh` copia para `~/.claude/agents/` e `~/.claude-conta2/agents/` trocando para `model: opus` (o validado aqui). Rodar de novo sempre que o texto mudar; sessões abertas antes só enxergam a mudança depois de reabertas.
 - `~/.editor-amarelo/aprendizados.md`: preferências gerais que saíram de correções; o agente lê antes de cada trabalho.
-- Perfis: `perfis/padrao.json` (vai no pacote) e `perfis/cliente.json` (só aqui: LUT a 80% em `luts/`, entregas em `SSD/IA/entregas`, com conexão obrigatória para usar esse destino padrão, correções e as regras de conteúdo do cliente). `amarelo onde` lista.
+- Perfis: `perfis/padrao.json` (vai no pacote) e os perfis de clientes (só nesta máquina, fora do git: LUT em `luts/`, pasta de entrega, correções de nomes e regras de conteúdo). `amarelo onde` lista.
 
 ## O pacote para outras pessoas
 
@@ -22,10 +22,10 @@ python3 pacote/empacotar.py --saida <pasta>     # gera editor-amarelo-<versão>.
 ```
 
 - Entra só o que está na lista do `empacotar.py`: `amarelo.py`, `MANUAL.md`, `enquadramento/` (a parte de enquadramento do Pad Cut AI, separada em 02/12/2026; saída idêntica quadro a quadro à do Pad Cut no corte de teste), `motor/` (cópia do motor do SSD com `node_modules`), `_fontes/`, `sfx/` (sons gerados por síntese pelo `sfx/gerar_sfx.py`, sem gravação de terceiros), `perfis/padrao.json`, o agente e `pacote/` (instalador, LEIA-ME de quem recebe, licenças).
-- Nunca entra: `local.json`, `perfis/cliente.json`, `luts/`, cópias `.bak`. O empacotador varre tudo atrás de caminhos, nomes e chaves desta máquina e não gera o zip se achar.
+- Nunca entra: `local.json`, perfis de clientes, `luts/`, cópias `.bak`. O empacotador varre tudo atrás de caminhos, nomes e chaves desta máquina e não gera o zip se achar. Os nomes de clientes que ele procura ficam no `local.json` (`termos_privados` e `termos_proprios`), fora do git.
 - Quem recebe roda `instalar.command` (Mac) ou `instalar.bat` (Windows): tudo vai para `~/.editor-amarelo` (Python 3.12.14 próprio, numpy, OpenCV, ffmpeg 8.1.2, Node 24.14.1, chrome-headless-shell 158.0.8127.88, com sha256 conferido) e o agente para `~/.claude/agents/`. No fim, `amarelo diagnostico --teste` edita um vídeo de 7 s de ponta a ponta.
 - Versões e assinaturas dos componentes: tabela no começo de `pacote/instalar.py`. FFmpeg 9.x fica de fora de propósito (falha intermitente com RNNoise+AAC registrada no Pad Cut).
-- O motor executado neste Mac é `motor/render.mjs`. O motor de outro projeto continua no SSD e tem manutenção independente.
+- O motor executado neste Mac é `motor/render.mjs`. O motor de outro projeto, no SSD de trabalho, tem manutenção independente.
 - `VERSAO` em `amarelo.py` e em `pacote/instalar.py` têm de ser iguais.
 - Testado: instalação do zero em macOS arm64 (pasta de usuário vazia, sem as ferramentas desta máquina no PATH). **Não testado em máquina real:** Windows e Mac Intel.
 
@@ -44,8 +44,8 @@ Quadros de um reel de 60 s ≈ 0,5 GB; `finalizar` apaga os quadros de cada cort
 
 ## Vídeo HDR de iPhone (03/12/2026)
 
-- Vídeo de iPhone vem em HDR (Dolby Vision 8.4 / HLG, BT.2020, 10 bits). Lido como SDR, a cor sai lavada e amarelada (aconteceu nos Stories de notícia gravados no iPhone).
+- Vídeo de iPhone vem em HDR (Dolby Vision 8.4 / HLG, BT.2020, 10 bits). Lido como SDR, a cor sai lavada e amarelada (aconteceu nuns Stories de notícia gravados no iPhone).
 - `amarelo.py`: o `iniciar` (e o `base`, para projetos antigos) detecta HDR (`color_transfer` HLG/PQ) e gera `_trabalho/fonte-sdr-<id>.mp4` com tone mapping `zscale`+`hable`, npl 160 (`TONEMAP_SDR`; medido contra a exportação SDR do próprio macOS pelo `avconvert`, diferença média de ~5 níveis). A base sai dessa cópia; o registro da base ganhou `cor`, então base antiga é refeita sozinha. Leva ~105 s para 2,7 min de vídeo 1080×1920 num M4. Precisa de ffmpeg com zimg (`zscale`); sem ele, só avisa.
 - `motor/render.mjs` (desta pasta): quadros da base extraídos com BT.709→BT.601 explícito; vídeo final convertido de JPEG (BT.601, faixa cheia) para **BT.709 faixa normal** e marcado (`h264_metadata` na junção com o áudio). Antes saía `yuvj420p`/`bt470bg`, sem marcação.
-- Motor do SSD (`SSD/.../05-estilos/motor`, usado antes da migração ao Mac): recebeu as mesmas mudanças de cor do `render.mjs` em 04/12/2026 (cópia anterior em `render.mjs.bak-20261204-antes-da-cor`); `diagnostico --teste` aprovado com ele. Backups daqui: `amarelo.py.bak-20261203-antes-do-hdr`, `motor/render.mjs.bak-20261203`.
+- Motor do SSD (`.../05-estilos/motor`, usado antes da migração ao Mac): recebeu as mesmas mudanças de cor do `render.mjs` em 04/12/2026 (cópia anterior em `render.mjs.bak-20261204-antes-da-cor`); `diagnostico --teste` aprovado com ele. Backups daqui: `amarelo.py.bak-20261203-antes-do-hdr`, `motor/render.mjs.bak-20261203`.
 - O app Pad Cut AI passou a tratar HDR em 03/12/2026 (mesma conversão, `padcutai/media.py`, `tone_filter`). O Editor Amarelo continua entregando a cópia SDR a ele, então nada muda aqui.

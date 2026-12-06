@@ -5,7 +5,7 @@
 # O Mac fica acordado (caffeinate) só enquanto o agente trabalha. Nada é publicado: o agente para na entrega com a checagem.
 # De manhã: abra o LEIA-ME.md da pasta do projeto e assista aos reels; o log fica em ~/Movies/editor-amarelo-noite/.
 set -u
-video="${1:?falta o caminho do vídeo}"; pedido="${2:?falta o pedido}"; perfil="${3:-cliente}"; projeto="${4:-}"
+video="${1:?falta o caminho do vídeo}"; pedido="${2:?falta o pedido}"; perfil="${3:-${AMARELO_PERFIL:-padrao}}"; projeto="${4:-}"
 [ -f "$video" ] || { echo "Não achei o vídeo: $video (o SSD está conectado?)"; exit 1; }
 logs="$HOME/Movies/editor-amarelo-noite"; mkdir -p "$logs"
 quando=$(date +%Y-%m-%d_%H%M); log="$logs/$quando.jsonl"

@@ -11,6 +11,14 @@ from pathlib import Path
 AQUI = Path(__file__).resolve().parent
 
 
+def carregar_casos():
+    """Os casos ficam em casos.json, fora do git (caminhos e pedidos de clientes); casos.exemplo.json mostra o formato."""
+    arq = AQUI / 'casos.json'
+    if not arq.is_file():
+        sys.exit('falta avaliacao/casos.json: copie casos.exemplo.json e aponte para os seus vídeos')
+    return json.load(open(arq, encoding='utf-8'))['casos']
+
+
 def slug(s):   # mesmo critério do amarelo.py (id da fonte = slug do nome do arquivo)
     s = unicodedata.normalize('NFKD', s).encode('ascii', 'ignore').decode().lower()
     return re.sub(r'[^a-z0-9]+', '-', s).strip('-') or 'video'
@@ -22,7 +30,7 @@ def main():
     ap.add_argument('--k', type=int, default=2)
     ap.add_argument('--casos')
     a = ap.parse_args()
-    casos = json.load(open(AQUI / 'casos.json', encoding='utf-8'))['casos']
+    casos = carregar_casos()
     if a.casos:
         casos = [c for c in casos if c['id'] in a.casos.split(',')]
     R = Path(a.rodada).expanduser().resolve()

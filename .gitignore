@@ -7,7 +7,9 @@ motor/node_modules/
 
 # Só desta máquina (o empacotar.py também nunca leva): caminhos locais, cliente, compras
 local.json
-perfis/cliente.json
+perfis/*.json
+!perfis/padrao.json
+avaliacao/casos.json
 luts/
 sons-locais/
 

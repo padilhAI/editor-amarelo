@@ -10,7 +10,7 @@ em `editor-amarelo.md`, no `MANUAL.md`, num perfil ou nos aprendizados passa por
   - gancho no quadro 0;
   - começa e termina em frase completa;
   - duração entre 15 e 90 s.
-- `casos.json`: o gabarito, com vídeos brutos fixos e a transcrição já paga.
+- `casos.json`: o gabarito, com vídeos brutos fixos e a transcrição já paga. Fica fora do git (caminhos e pedidos de clientes); o formato está em `casos.exemplo.json`.
 - `preparar.py RODADA --k 2`: cria pastas com nome neutro (`reels-xxxxxxxx`), copia a transcrição e imprime o pedido de cada uma.
 - `juiz.md`: pedido para o juiz de outra família de modelo, comparando às cegas o que é gosto.
 - `../../verificar-final/`: o verificador técnico, com os testes que provam que cada checagem falha no defeito certo.

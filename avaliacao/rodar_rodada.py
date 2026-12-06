@@ -19,6 +19,14 @@ from datetime import datetime
 from pathlib import Path
 
 AQUI = Path(__file__).resolve().parent
+
+
+def carregar_casos():
+    """Os casos ficam em casos.json, fora do git (caminhos e pedidos de clientes); casos.exemplo.json mostra o formato."""
+    arq = AQUI / 'casos.json'
+    if not arq.is_file():
+        sys.exit('falta avaliacao/casos.json: copie casos.exemplo.json e aponte para os seus vídeos')
+    return json.load(open(arq, encoding='utf-8'))['casos']
 AGENTES = Path.home() / '.claude' / 'agents'
 CONTROLE = 'editor-amarelo'
 CANDIDATA = 'editor-amarelo-v2'
@@ -187,7 +195,7 @@ def main():
                 log('%s: saída %s em %ss, negados %s, resposta: %s' % (ag, r['codigo'], r['segundos'], L['negados'], L['resumo'][:120]))
             return
 
-        casos = json.load(open(AQUI / 'casos.json', encoding='utf-8'))['casos']
+        casos = carregar_casos()
         for c in casos:
             for chave in ('video', 'transcricao'):
                 if not Path(c[chave]).exists():

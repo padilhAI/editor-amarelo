@@ -1,0 +1,21 @@
+{
+  "_nota": "Formato do gabarito da avaliação. Copie para casos.json (fora do git) e aponte para os seus vídeos. Cada caso reaproveita a transcrição já paga (sem Deepgram de novo). O pedido imita um pedido real do dono, sem palavras como teste/avaliação. Só leitura das fontes.",
+  "casos": [
+    {
+      "id": "aula-32min",
+      "video": "/caminho/para/aula.mp4",
+      "transcricao": "/caminho/para/_trabalho/transcricao-aula.json",
+      "perfil": "padrao",
+      "pedido": "Edita esse vídeo da aula no estilo amarelo, quero 3 reels. Não mostra nada dos dados dos alunos.",
+      "esperado": {"cortes": 3}
+    },
+    {
+      "id": "stories-noticia",
+      "video": "/caminho/para/stories.mov",
+      "transcricao": "/caminho/para/_trabalho/transcricao-stories.json",
+      "perfil": "padrao",
+      "pedido": "Faz stories no estilo amarelo desse vídeo, uns 3.",
+      "esperado": {"cortes": 3}
+    }
+  ]
+}

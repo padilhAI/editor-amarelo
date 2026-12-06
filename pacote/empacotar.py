@@ -10,6 +10,7 @@ Ficam de fora, sempre: local.json (configuração desta máquina), perfis de pes
 Depois de montar, varre todos os arquivos atrás de caminhos, nomes e chaves desta máquina; se achar, não gera o zip.
 """
 import argparse
+import json
 import os
 import re
 import sys
@@ -54,11 +55,16 @@ SONS = ('bloco', 'cartao', 'numero', 'check', 'digita', 'pausa', 'papel')
 EXECUTAVEIS = {'instalar.command'}
 LIXO = ('__pycache__', '.DS_Store')
 
-# O que não pode aparecer em nenhum arquivo do pacote (sem diferenciar maiúsculas). Os de PROPRIOS valem só fora de
-# node_modules (lá dentro são bibliotecas de terceiros, e trechos curtos coincidem com código compactado).
-PROIBIDOS = ('/volumes/',)
-PROPRIOS = ()
-ARQUIVO_DE_CHAVES = Path('/Users/voce/Documents/IA/.env.local')
+# O que não pode aparecer em nenhum arquivo do pacote (sem diferenciar maiúsculas): o usuário desta máquina, discos
+# externos e os nomes do local.json ("termos_privados" valem em tudo; "termos_proprios", só fora de node_modules, onde
+# trechos curtos coincidem com código compactado de terceiros). Os nomes de clientes ficam lá, fora do git.
+try:
+    LOCAL = json.loads((TK / 'local.json').read_text(encoding='utf-8'))
+except (OSError, ValueError):
+    LOCAL = {}
+PROIBIDOS = (Path.home().name.lower(), '/volumes/') + tuple(t.lower() for t in LOCAL.get('termos_privados', ()))
+PROPRIOS = tuple(t.lower() for t in LOCAL.get('termos_proprios', ()))
+ARQUIVO_DE_CHAVES = Path(LOCAL['env_file']).expanduser() if LOCAL.get('env_file') else None
 
 
 def versao():
@@ -113,7 +119,7 @@ def conteudo(f, destino):
 def segredos():
     """Valores das chaves desta máquina (para garantir que nenhuma foi parar no pacote). Nunca são mostrados."""
     vals = []
-    if ARQUIVO_DE_CHAVES.is_file():
+    if ARQUIVO_DE_CHAVES and ARQUIVO_DE_CHAVES.is_file():
         for ln in ARQUIVO_DE_CHAVES.read_text(encoding='utf-8', errors='replace').splitlines():
             if '=' in ln and not ln.lstrip().startswith('#'):
                 v = ln.split('=', 1)[1].strip().strip('"').strip("'")
