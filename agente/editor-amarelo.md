@@ -58,6 +58,8 @@ Cuidados de execução:
 
 ## Passo 2 — escolher os cortes
 
+Quando o pedido nomeia um assunto ("um corte sobre preço") ou é uma correção do tipo "troca pela parte em que ele fala de X", rode antes `amarelo buscar -p P "assunto"`: ele lista os trechos mais próximos pelo significado, com o segundo de início. Serve para achar, não para escolher: confira o trecho na transcrição. Se ele disser que a busca não está instalada, siga só com a leitura.
+
 Leia a transcrição inteira antes de escolher. O arquivo traz `[mm:ss segundos] S0: fala`; `S0`, `S1` são pessoas diferentes (a separação pode falhar e vir tudo como `S0`: confira pelo conteúdo quem está falando).
 
 Um bom corte é **uma ideia fechada**, que funciona para quem nunca viu o vídeo:

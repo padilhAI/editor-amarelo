@@ -21,6 +21,7 @@ Refazer um corte não sobrescreve a entrega: o `finalizar` move a versão anteri
 
 Outros:
 - `palavras -p P INICIO FIM`: palavras da fonte com tempo (`<1.2>` = silêncio, `[S1]` = outro falante).
+- `buscar -p P "assunto" [-k 5] [--fonte ID]`: trechos da transcrição sobre um assunto, pelo significado (acha "quanto cobra" mesmo que a fala diga "o preço é"). Roda no computador, sem custo. Precisa do projeto busca-transcricoes: `configurar --busca PASTA`.
 - `falas -p P [key] [--palavras]`: falas do corte no tempo do corte.
 - `estado -p P`: situação de cada corte — PRONTO, REVISAR (com o problema), DESATUALIZADO (o corte ou a base mudou depois do render) ou SEM FINAL — e o resultado da checagem de enquadramento.
 - `folha -p P <key> [--de base|final] [--n 24] [--inicio s --fim s] [--recorte x0,y0,x1,y1]`: folha de contato sob medida. O recorte amplia uma região (frações do quadro), por exemplo uma TV ao fundo, para ver se dá para ler o que está nela.

@@ -637,6 +637,31 @@ def cmd_palavras(a):
     solta()
 
 
+def busca_transcricoes():
+    """Python e script da busca por assunto (projeto busca-transcricoes), se este computador tiver."""
+    pasta = CFG.get('busca_transcricoes')
+    if not pasta:
+        return None
+    d = Path(pasta).expanduser()
+    py = d / '.venv' / ('Scripts/python.exe' if WINDOWS else 'bin/python')
+    return (py, d / 'busca.py') if py.is_file() and (d / 'busca.py').is_file() else None
+
+
+def cmd_buscar(a):
+    pr = Proj(a.projeto)
+    bt = busca_transcricoes()
+    if not bt:
+        die('a busca por assunto não está instalada neste computador ("busca_transcricoes" no config.json aponta para a '
+            'pasta do projeto busca-transcricoes, com .venv). Sem ela, procure lendo a transcrição.')
+    ids = [pr.fonte_id(a.fonte)] if a.fonte else list(pr.pj['fontes'])
+    for fid in ids:
+        r = run([bt[0], bt[1], 'buscar', a.consulta, '--arquivo', pr.T / ('transcricao-%s.json' % fid),
+                 '-k', a.k, '--json'])
+        for x in json.loads(r.stdout):
+            print('%-10s %8.1f–%-8.1f (%s)  %s' % (fid, x['inicio'], x['fim'], mmss(x['inicio']),
+                                                    x['texto'][:220] + ('…' if len(x['texto']) > 220 else '')))
+
+
 # ---------------------------------------------------------------- cortar (cortes.json -> picks.json)
 def achar(W, frase, lo, hi, perto=None, ultimo=False, key='', minimo=0):
     toks = [nrm(t) for t in str(frase).split() if nrm(t)]
@@ -1783,13 +1808,16 @@ def cmd_configurar(a):
     cfg = jload(f) if f.is_file() else {}
     mudou = False
     chave = a.deepgram
-    if chave == '-' or (not any([a.deepgram, a.workers, a.mostrar]) and sys.stdin.isatty()):
+    if chave == '-' or (not any([a.deepgram, a.workers, a.busca, a.mostrar]) and sys.stdin.isatty()):
         chave = input('Cole a chave do Deepgram (Enter para não mudar): ').strip()
     if chave and chave != '-':
         cfg['deepgram_api_key'] = chave.strip()
         mudou = True
     if a.workers:
         cfg['workers'] = int(a.workers)
+        mudou = True
+    if a.busca:
+        cfg['busca_transcricoes'] = str(Path(a.busca).expanduser().resolve())
         mudou = True
     if mudou:
         CASA.mkdir(parents=True, exist_ok=True)
@@ -2006,6 +2034,10 @@ def main():
     p.add_argument('inicio', type=float)
     p.add_argument('fim', type=float)
     p.add_argument('--fonte')
+    p = novo('buscar', cmd_buscar, 'acha na transcrição os trechos sobre um assunto (por significado, não só palavra)')
+    p.add_argument('consulta')
+    p.add_argument('-k', type=int, default=5)
+    p.add_argument('--fonte')
     novo('cortar', cmd_cortar, 'cortes.json -> picks.json + falas')
     p = novo('falas', cmd_falas, 'falas do corte no tempo do corte')
     p.add_argument('keys', nargs='*')
@@ -2039,6 +2071,7 @@ def main():
     p = novo('configurar', cmd_configurar, 'guarda a chave da transcrição (Deepgram) e mostra a configuração')
     p.add_argument('--deepgram', help='chave da API do Deepgram ("-" para digitar)')
     p.add_argument('--workers', type=int, help='Chromes em paralelo no render')
+    p.add_argument('--busca', help='pasta do projeto busca-transcricoes (ativa o comando buscar)')
     p.add_argument('--mostrar', action='store_true')
     novo('onde', cmd_onde, 'pastas, perfis, manual e aprendizados deste computador')
     p = novo('diagnostico', cmd_diagnostico, 'confere a instalação')
