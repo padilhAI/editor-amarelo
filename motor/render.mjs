@@ -54,6 +54,7 @@ if (nbaseFiles() === 0) {
     lutCwd = path.dirname(path.resolve(plan.lut.file));
     lutArgs = ['-filter_complex', `[0:v]format=gbrp,split[a][b];[b]lut3d=file=${nome}[l];[a][l]blend=all_mode=normal:all_opacity=${Number(plan.lut.opacidade ?? 1)},format=yuv420p[v]`, '-map', '[v]'];
   }
+  if (!lutArgs.length) lutArgs = ['-vf', 'scale=in_color_matrix=bt709:out_color_matrix=bt601:in_range=tv:out_range=pc'];   // 03/12/2026: base BT.709 -> JPEG BT.601 sem desvio de cor
   const rx = spawnSync(FF, ['-v', 'error', '-i', path.resolve(plan.base), ...lutArgs, '-q:v', '2', path.resolve(work, 'base', '%05d.jpg')], { encoding: 'utf8', cwd: lutCwd, maxBuffer: 1 << 28 });
   if (rx.status !== 0) throw new Error('extração dos quadros da base falhou\n' + (rx.stderr || '').slice(-2000));
 }
@@ -282,7 +283,10 @@ const partes = await Promise.all(fxs.map(async ([a, b], k) => {
   const W = await abrir(k);
   const arq = fxs.length === 1 ? silent : path.join(work, `video-parte${k}.mp4`);
   const enc = spawn(FF, ['-v', 'error', '-y', '-f', 'image2pipe', '-framerate', `${fn}/${fd}`, '-c:v', 'mjpeg', '-i', '-',
-    '-c:v', 'libx264', '-preset', 'medium', '-crf', '16', '-pix_fmt', 'yuv420p', '-r', `${fn}/${fd}`, arq], { stdio: ['pipe', 'inherit', 'inherit'] });
+    // 03/12/2026: o print do Chrome é JPEG (BT.601, faixa cheia); o vídeo sai em BT.709 faixa normal, marcado, como as redes esperam
+    '-vf', 'scale=in_range=pc:out_range=tv:in_color_matrix=bt601:out_color_matrix=bt709,format=yuv420p',
+    '-c:v', 'libx264', '-preset', 'medium', '-crf', '16', '-pix_fmt', 'yuv420p',
+    '-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-r', `${fn}/${fd}`, arq], { stdio: ['pipe', 'inherit', 'inherit'] });
   const visP = [], foraP = [];
   for (let i = a; i < b; i++) {
     const t = i / fps;
@@ -356,6 +360,6 @@ if (plan.lufs != null) {
 }
 const nIn = ins.filter(x => x === '-i').length; ins.push('-i', silent);
 run(FF, ['-v', 'error', '-y', ...ins, ...grafo(fc), '-map', `${nIn}:v`, '-map', outA,
-  '-c:v', 'copy', '-c:a', 'aac', '-b:a', '256k', '-ar', '48000', '-shortest', '-movflags', '+faststart', plan.out]);
+  '-c:v', 'copy', '-bsf:v', 'h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0', '-c:a', 'aac', '-b:a', '256k', '-ar', '48000', '-shortest', '-movflags', '+faststart', plan.out]);
 limpar(silent); limpar(path.join(work, 'audio-filtro.txt'));
 console.log('pronto:', plan.out, `(${((Date.now() - t0) / 1000).toFixed(0)}s)`);

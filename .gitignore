@@ -1,0 +1,23 @@
+# Gerado / cache
+__pycache__/
+*.pyc
+.DS_Store
+._*
+motor/node_modules/
+
+# Só desta máquina (o empacotar.py também nunca leva): caminhos locais, cliente, compras
+local.json
+perfis/cliente.json
+luts/
+sons-locais/
+
+# Histórico agora é o git: não criar mais cópias .bak
+*.bak*
+
+# Rodadas de avaliação: guardar hipótese, candidata e resultado; não guardar logs (trazem fala de cliente)
+avaliacao/rodadas/*/logs/
+avaliacao/rodadas/*/*.jsonl
+avaliacao/rodadas/*/*.log
+avaliacao/rodadas/*/*.pid
+avaliacao/rodadas/*/mapa-*.json
+avaliacao/rodadas/*/rodada.json

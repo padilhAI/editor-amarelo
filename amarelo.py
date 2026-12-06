@@ -817,6 +817,10 @@ def cmd_cortar(a):
             print('   (%d silêncio(s) longo(s) encurtado(s))' % n_sil)
         for f in feitas:
             print('   correção: ' + f)
+        ws = [w['word'] for w in pk.get('words', [])]
+        if ws and not re.search(r'[.!?…]["\')\]]*$', ws[-1]):
+            print('   AVISO: o corte termina no meio da frase ("… %s"). Estenda o último trecho até o fim da frase '
+                  'ou corte antes dela, salvo se for de propósito.' % ' '.join(ws[-4:]))
     print('\nPróximo passo: rodar "amarelo base -p ..." (pode ser em segundo plano) e escrever %s' % (pr.T / 'edicao.json'))
 
 
@@ -1532,7 +1536,26 @@ def conferir(arq):
     resumo = '%sx%s, %.2f fps, %.1f s, %.1f MB, áudio %s LUFS (E %s / D %s dB)' % (
         v['width'], v['height'], float(Fraction(v['r_frame_rate'])), dur, Path(arq).stat().st_size / 1e6, lufs,
         '%.0f' % rms[0] if rms else '?', '%.0f' % rms[1] if len(rms) > 1 else '?')
+    vp, va = verificar_final(arq)
+    problemas += vp
+    if va:
+        resumo += ' | avisos: ' + '; '.join(va)
     return dur, resumo, problemas
+
+
+def verificar_final(arq):
+    """Verificador comum de vídeo final (ferramentas/video/verificar-final): barras pretas, tremor, imagem
+    congelada, pausa longa, áudio estourado e abertura preta. Roda no Python da base (tem numpy, para o tremor).
+    Instalação sem o verificador (pacote em outra máquina): segue sem ele, com aviso."""
+    script = Path(__file__).resolve().parent.parent / 'verificar-final' / 'verificar_final.py'
+    if not script.is_file():
+        return [], ['verificador comum ausente nesta instalação (barras, tremor, congelado, pausa e pico não conferidos)']
+    r = run([python_base(), '-I', str(script), '--json', arq], check=False)
+    try:
+        j = json.loads(r.stdout.strip().split('\n')[-1])
+    except (ValueError, IndexError):
+        return ['o verificador do vídeo final não rodou: %s' % (r.stderr or r.stdout)[-300:].strip()], []
+    return j.get('problemas', []), j.get('avisos', [])
 
 
 def folha_final(pr, key, arq, dur):

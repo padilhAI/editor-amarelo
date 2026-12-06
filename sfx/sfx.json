@@ -1,0 +1,9 @@
+{
+ "bloco":  {"f": "bloco.wav",  "pico": 0.18,  "db": -15.2},
+ "cartao": {"f": "cartao.wav", "pico": 0.20,  "db": -4.0},
+ "numero": {"f": "numero.wav", "pico": 0.005, "db": -18.5},
+ "check":  {"f": "check.wav",  "pico": 0.04,  "db": -16.9},
+ "digita": {"f": "digita.wav", "pico": 0,     "db": -11.9},
+ "pausa":  {"f": "pausa.wav",  "pico": 0.045, "db": -13.4},
+ "papel":  {"f": "papel.wav",  "pico": 0.33,  "db": -15.5}
+}

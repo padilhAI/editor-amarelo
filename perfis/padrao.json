@@ -1,0 +1,8 @@
+{
+ "nome": "Padrão (sem LUT, entrega ao lado do vídeo)",
+ "entregas": null,
+ "lut": null,
+ "correcoes": [
+  ["I a", ["IA"]]
+ ]
+}

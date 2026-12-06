@@ -1,0 +1,140 @@
+# Editor Amarelo — manual da ferramenta
+
+A ferramenta `amarelo` é o que o agente `editor-amarelo` usa para transformar um vídeo de fala (curto ou de 40 min+) em reels 9:16 no **estilo amarelo**, com checagem quadro a quadro. Tudo fica salvo na pasta do projeto, para corrigir depois refazendo só o que mudou.
+
+Nos exemplos, `amarelo` é o comando instalado na pasta do usuário: `~/.editor-amarelo/amarelo` no macOS e `%USERPROFILE%\.editor-amarelo\amarelo.cmd` no Windows. `amarelo onde` mostra as pastas e os perfis deste computador; `amarelo diagnostico` confere a instalação.
+
+## Fluxo (6 comandos)
+
+```
+amarelo iniciar "<video>" [--perfil NOME]   # áudio (confere os canais), transcrição (Deepgram), texto com tempos
+#   -> ler _trabalho/transcricao-<id>.txt e escrever _trabalho/cortes.json
+amarelo cortar -p "<projeto>"               # picks.json + falas no tempo do corte
+amarelo base -p "<projeto>"                 # base 9:16 com close no rosto + quadros (pode rodar em segundo plano)
+#   -> escrever _trabalho/edicao.json enquanto a base roda
+amarelo previa -p "<projeto>"               # confere os textos contra a fala e monta a folha de prévia
+amarelo finalizar -p "<projeto>" [key ...]  # render + checagem quadro a quadro + conferência do arquivo
+amarelo limpar -p "<projeto>" [--tudo]      # cache de quadros; --tudo (depois da aprovação) apaga bases, áudios e versões anteriores
+```
+
+Refazer um corte não sobrescreve a entrega: o `finalizar` move a versão anterior para `_trabalho/anteriores/` (com data e hora no nome) e, se o render falhar, devolve o arquivo ao lugar. Só é guardada a versão que tinha passado na checagem: um render que deu `REVISAR` não é entrega e o `finalizar` seguinte o substitui.
+
+Outros:
+- `palavras -p P INICIO FIM`: palavras da fonte com tempo (`<1.2>` = silêncio, `[S1]` = outro falante).
+- `falas -p P [key] [--palavras]`: falas do corte no tempo do corte.
+- `estado -p P`: situação de cada corte — PRONTO, REVISAR (com o problema), DESATUALIZADO (o corte ou a base mudou depois do render) ou SEM FINAL — e o resultado da checagem de enquadramento.
+- `folha -p P <key> [--de base|final] [--n 24] [--inicio s --fim s] [--recorte x0,y0,x1,y1]`: folha de contato sob medida. O recorte amplia uma região (frações do quadro), por exemplo uma TV ao fundo, para ver se dá para ler o que está nela.
+- `configurar --deepgram CHAVE` (ou `--deepgram -` para digitar sem aparecer no histórico), `--workers N`, `--mostrar`.
+- `diagnostico [--teste]`: confere cada peça da instalação; com `--teste`, edita um vídeo de teste de 7 s de ponta a ponta, sem custo.
+
+## cortes.json (o que entra em cada corte)
+
+```json
+[
+ {"key": "r1-combinado-escrito", "title": "O combinado tem que estar escrito",
+  "spans": [
+   {"a": 742.3, "de": "Por que a sua equipe", "ate": "em lugar nenhum."},
+   {"a": 815.0, "b": 846.0, "de": "Toda tarefa que se repete", "ate": "delegar de verdade.",
+    "sem": ["prazo, padrão. [Tá bom?] Se faltar", "todo mundo vê [e, e] e revisa"]}
+  ]}
+]
+```
+
+- `key`: minúsculas, números e hífen. `a`: segundo aproximado na fonte onde o trecho começa; `de`/`ate`: primeiras e últimas palavras **exatas** (como na transcrição). `b` (opcional): segundo aproximado do fim, obrigatório quando o trecho passa de ~100 s.
+- `sem`: o que sai de dentro do trecho (gaguejo, repetição, "entendeu?", nome ou número sensível). O que está entre `[colchetes]` sai; as palavras de fora são só contexto para achar o lugar.
+- `silencio`: pausas maiores que 0,8 s entre palavras são encurtadas para ~0,25 s por padrão; `"silencio": 0.6` aperta mais, `"silencio": false` desliga.
+- `fonte`: id da fonte, só quando o projeto tem mais de um vídeo.
+- `enquadramento` (opcional, por corte): `{"centrar": true, "folga": 1.3}` força o close centrado na cabeça e/ou mais aberto. O normal é não usar: a base confere e corrige sozinha (abaixo).
+- Correções de palavra só deste projeto: `_trabalho/correcoes.json`, no formato `[["Binae", ["Gemini"]], ["um por 100", ["1%"]], ["estar pronto", ["está", "pronto"]]]` (as palavras como vieram na transcrição e, na lista, uma palavra corrigida por item). Vale a partir do próximo `cortar`.
+
+## edicao.json (o estilo em cima de cada corte)
+
+Tempos = **tempo do corte** (os que o `cortar`/`falas` mostram). Servem só para dizer perto de onde está a fala; o motor acha as palavras e calcula entrada e saída.
+
+```json
+[
+ {"key": "r1-combinado-escrito", "nome": "01 - O combinado tem que estar escrito", "pasta": "REELS",
+  "blocos": [
+   {"t": 0.0,  "cima": "Por que a sua equipe", "grande": "Esquece", "tipo": "serifa"},
+   {"t": 4.2,  "cima": "está só na sua", "grande": "Cabeça,", "tipo": "larga"}
+  ],
+  "cartoes": [
+   {"t": 11.6, "palavras": ["RESPONSÁVEL,", "PRAZO,", "PADRÃO."]},
+   {"t": 24.7, "digitado": ["Isso é o mínimo para", "delegar de verdade."]}
+  ],
+  "pausas": [{"apos": "ninguém cobra."}],
+  "zooms": [[5.9, 8.0, 1.12]]}
+]
+```
+
+- `blocos`: `serifa` = palavra grande em serifa amarela que acende (precisa de `cima`); `larga` = palavra larga branca letra a letra. Alternar os dois. `cima` + `grande` são **palavras exatas e seguidas da fala** (pra/para e pro/para valem como iguais); `grande` com 1–3 palavras.
+- `cartoes`: `palavras` = fundo grafite com uma palavra amarela por vez; `digitado` = linha fina branca + linha amarela embaixo, digitadas. Também palavras exatas.
+- `pausas`: pausa preta de 0,75 s em silêncio depois da frase forte (`{"apos": "frase"}`, com `"t"` se a frase se repete, ou um número no tempo do corte). No máximo uma por corte.
+- `zooms`: `[início, fim, escala]` (1.10–1.15) em trechos sem bloco, para dar ritmo.
+- O que não estiver em bloco nem cartão vira legenda corrida sozinho (1–2 palavras por vez). Nada de trilha: só voz e efeitos sonoros.
+- `nome`: nome do arquivo final (sem `:` nem parênteses); `pasta`: `REELS` ou `STORIES`.
+
+## Perfis (o que vale para os vídeos de uma pessoa)
+
+Um perfil é um arquivo `NOME.json` na pasta `perfis` da pasta do usuário (`~/.editor-amarelo/perfis/`). Usa-se com `amarelo iniciar ... --perfil NOME`. Sem `--perfil`, vale o `padrao` (sem cor, entrega ao lado do vídeo). Todos os campos são opcionais:
+
+```json
+{
+ "nome": "Maria Souza",
+ "quando": "vídeos em que quem fala é a Maria",
+ "entregas": "/Users/voce/Videos/Maria",
+ "lut": {"file": "luts/minha-cor.cube", "opacidade": 0.8},
+ "idioma": "pt-BR",
+ "regras": [
+  "Só trecho em que ela ensina; nada de bastidor.",
+  "Não citar nome de cliente."
+ ],
+ "correcoes": [
+  ["Marya", ["Maria"]],
+  ["1º passo", ["primeiro", "passo"]]
+ ]
+}
+```
+
+- `quando`: aparece no `amarelo onde`; é por ele que o agente escolhe o perfil.
+- `entregas`: pasta onde os projetos dessa pessoa são criados (se não existir, o projeto fica ao lado do vídeo). No Windows, escreva as barras dobradas (`"C:\\Videos\\Maria"`) ou para a frente (`"C:/Videos/Maria"`).
+- `lut`: arquivo `.cube` de cor aplicado ao vídeo; caminho relativo parte da pasta do usuário (ponha o arquivo em `~/.editor-amarelo/luts/`). `opacidade` de 0 a 1.
+- `idioma`: idioma da fala para a transcrição (padrão `pt-BR`). O estilo foi feito e testado em português.
+- `regras`: o `iniciar` mostra ao agente como regras do dono do vídeo (o que aceita e recusa em corte, título e tom).
+- `correcoes`: palavras que a transcrição erra sempre, no formato `["como vem", ["como", "deve", "ficar"]]`.
+
+Os perfis, os aprendizados (`aprendizados.md`) e a chave da transcrição ficam na pasta do usuário e continuam lá quando a ferramenta é atualizada.
+
+## Enquadramento (checagem automática da base)
+
+O close centraliza no rosto. Quando a pessoa fica de perfil ou de costas para a câmera, o detector marca só a frente do rosto e o close cortaria a nuca. Por isso, depois de renderizar a base, a ferramenta passa o detector de rostos na base pronta (4 amostras por segundo), estima a cabeça inteira e:
+
+1. se a cabeça passa da borda em 2 amostras seguidas ou mais, renderiza de novo com o close centrado na cabeça (o tamanho do close não muda);
+2. se ainda assim sobrar, renderiza mais uma vez com o close 20% mais aberto;
+3. o que sobrar vira `AVISO: cabeça possivelmente cortada em X–Y s`, para conferir no olho.
+
+Sem cabeça cortada, a base sai numa renderização só. O resultado fica em `base/<key>.json` e aparece no `estado`. A checagem é uma estimativa; a folha da base (um quadro a cada ~2,5 s) continua sendo conferida.
+
+Sala com TV ao fundo: `base --rosto-h-min 0.18 --rosto-cx-max 0.68` ignora rostos pequenos e os da direita (rostos na TV puxam o enquadramento); `folha --recorte` mostra se o que está na tela dá para ler.
+
+## Regras que a ferramenta cobra
+
+- Toda palavra falada aparece na tela na hora em que é dita. `finalizar` só diz PRONTO com **faltando 0, atrasadas 0, fora da área segura 0**.
+- Abertura nítida com a frase-gancho na tela desde o quadro 0 (primeiro bloco em `t: 0`).
+- Um destaque (bloco ou cartão) a cada 3–5 s; muito tempo só de legenda gera aviso.
+- Saída 1080×1920, estéreo, perto de −14 LUFS (aceito de −16 a −12), com os dois lados iguais.
+- Dois cortes não podem ter o mesmo nome de arquivo.
+
+## Tempo, espaço e custo
+
+- Referência medida num Mac com processador M4, vídeo 4K de 32 min: `iniciar` ~10 s; `base` ~1,3x a duração de cada corte (dois por vez); `previa` ~10 s por corte; `finalizar` de 2 a 2,7x a duração do corte. Em computador mais lento, proporcionalmente mais.
+- O render abre vários Chromes em paralelo (metade dos núcleos, de 2 a 5). `amarelo configurar --workers N` muda.
+- Quadros de um reel de 60 s ≈ 0,5 GB enquanto o corte é renderizado; o `finalizar` apaga os quadros de cada corte que passa na checagem. Bases, áudios e versões anteriores ficam para ajustes até a aprovação; depois, `limpar --tudo`.
+- A única coisa paga é a transcrição (Deepgram, modelo nova-3): a tabela consultada em 02/12/2026 era de cerca de US$ 0,0043 por minuto de áudio (um vídeo de 40 min ≈ US$ 0,17). A ferramenta mostra a estimativa a cada transcrição e registra em `_trabalho/consumo-transcricao.md` (ou na pasta `consumo_dir` do `config.json`, quando houver). O preço é do Deepgram e pode mudar: confira em https://deepgram.com/pricing.
+- O áudio do vídeo é enviado ao Deepgram para ser transcrito; o vídeo em si não sai do computador pela ferramenta.
+
+## Peças da instalação
+
+Pasta do usuário (`~/.editor-amarelo`): `config.json` (chave da transcrição e caminhos), `python/` (Python próprio com numpy e OpenCV), `ferramentas/` (ffmpeg, Node.js e o Chrome de render), `app/` (esta ferramenta: `amarelo.py`, `enquadramento/`, `motor/`, `_fontes/`, `sfx/`, `perfis/padrao.json`), `perfis/`, `luts/` e `aprendizados.md`. As instruções do agente ficam em `~/.claude/agents/editor-amarelo.md`.
+
+Os efeitos sonoros (`app/sfx/*.wav`) são gerados por síntese pelo `gerar_sfx.py` que vem junto; para trocar um som, substitua o `.wav` e ajuste volume (`db`) e instante do ataque (`pico`, em segundos) no `sfx.json`.
