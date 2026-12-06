@@ -13,7 +13,7 @@ em `editor-amarelo.md`, no `MANUAL.md`, num perfil ou nos aprendizados passa por
 - `casos.json`: o gabarito, com vídeos brutos fixos e a transcrição já paga. Fica fora do git (caminhos e pedidos de clientes); o formato está em `casos.exemplo.json`.
 - `preparar.py RODADA --k 2`: cria pastas com nome neutro (`reels-xxxxxxxx`), copia a transcrição e imprime o pedido de cada uma.
 - `juiz.md`: pedido para o juiz de outra família de modelo, comparando às cegas o que é gosto.
-- `../../verificar-final/`: o verificador técnico, com os testes que provam que cada checagem falha no defeito certo.
+- `../verificar-final/`: o verificador técnico, com os testes que provam que cada checagem falha no defeito certo.
 
 ## Como rodar uma comparação (versão atual = controle × versão nova = candidata)
 1. **Antes de rodar, escreva a hipótese** em `rodadas/AAAA-MM-DD-assunto/HIPOTESE.md`. Exemplo: "a regra nova de terminar em frase completa sobe `termina_em_fim_de_frase` de 83% para 100% sem baixar o resto".

@@ -17,7 +17,7 @@ AQUI = Path(__file__).resolve().parent
 sys.path.insert(0, str(AQUI.parent))
 from amarelo import CFG, FIM_DE_FRASE, fecha_frase  # noqa: E402  (a mesma regra do aviso do "cortar")
 
-VERIFICADOR = AQUI.parent.parent / 'verificar-final' / 'verificar_final.py'
+VERIFICADOR = AQUI.parent / 'verificar-final' / 'verificar_final.py'
 PY_BASE = CFG.get('python_base') or sys.executable   # o do local.json tem numpy (tremor)
 
 DUR_MIN, DUR_MAX = 15.0, 90.0

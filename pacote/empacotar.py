@@ -29,6 +29,7 @@ ARQUIVOS = {
     'pacote/instalar.command': 'instalar.command',
     'pacote/instalar.bat': 'instalar.bat',
     'amarelo.py': 'app/amarelo.py',
+    'verificar-final/verificar_final.py': 'app/verificar-final/verificar_final.py',
     'MANUAL.md': 'app/MANUAL.md',
     'agente/editor-amarelo.md': 'app/agente/editor-amarelo.md',
     'perfis/padrao.json': 'app/perfis/padrao.json',

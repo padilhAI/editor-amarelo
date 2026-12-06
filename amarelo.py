@@ -1685,11 +1685,11 @@ def conferir(arq, sem_rosto=()):
 
 
 def verificar_final(arq, sem_rosto=()):
-    """Verificador comum de vídeo final (ferramentas/video/verificar-final): barras pretas, tremor, imagem
+    """Verificador do vídeo final (verificar-final/, nesta pasta): barras pretas, tremor, imagem
     congelada, pausa longa, áudio estourado e abertura preta. Roda no Python da base (tem numpy, para o tremor).
     Instalação sem o verificador (pacote em outra máquina): segue sem ele, com aviso. Os trechos sem_rosto
     (B-roll) ficam fora da medida de tremor: o movimento da imagem de apoio não é o acompanhamento do rosto."""
-    script = Path(__file__).resolve().parent.parent / 'verificar-final' / 'verificar_final.py'
+    script = Path(__file__).resolve().parent / 'verificar-final' / 'verificar_final.py'
     if not script.is_file():
         return [], ['verificador comum ausente nesta instalação (barras, tremor, congelado, pausa e pico não conferidos)']
     extra = ['--ignorar-tremor', ','.join('%.2f-%.2f' % (a, b) for a, b in sem_rosto)] if sem_rosto else []
