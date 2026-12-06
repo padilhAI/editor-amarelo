@@ -2131,7 +2131,10 @@ def teste_completo(manter=False, estilo='amarelo'):
         return r.stdout
 
     print('\nteste completo em %s' % d, flush=True)
-    run(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=1280x720:r=30:d=7',
+    # quadro fixo com textura e panorâmica lenta: o testsrc2 animado tem partes que se mexem sozinhas e o verificador
+    # as lê como tremor do enquadramento
+    run(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-f', 'lavfi', '-i',
+         'testsrc2=s=1400x800:r=30:d=0.04,loop=loop=-1:size=1,trim=duration=7,setpts=N/30/TB,crop=1280:720:20+t*12:40',
          '-f', 'lavfi', '-i', 'sine=f=220:d=7', '-ac', '2', '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
          '-c:a', 'aac', '-shortest', video])
     frase = 'Este é um teste do Editor Amarelo. Tudo certo por aqui.'.split()
