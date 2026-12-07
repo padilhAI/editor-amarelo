@@ -75,6 +75,20 @@ Tempos = **tempo do corte** (os que o `cortar`/`falas` mostram). Servem só para
 - `pausas`: pausa preta de 0,75 s em silêncio depois da frase forte (`{"apos": "frase"}`, com `"t"` se a frase se repete, ou um número no tempo do corte). No máximo uma por corte.
 - `zooms`: `[início, fim, escala]` (1.10–1.15) em trechos sem bloco, para dar ritmo.
 - O que não estiver em bloco nem cartão vira legenda corrida sozinho (1–2 palavras por vez). Nada de trilha: só voz e efeitos sonoros.
+
+### Formato com título (vale nos dois estilos)
+
+```json
+ {"key": "r1-combinado-escrito", "nome": "01 - O combinado tem que estar escrito", "pasta": "REELS",
+  "titulo": ["O combinado tem", "que estar escrito"],
+  "convite": {"pergunta": "NA SUA EQUIPE ESTÁ ESCRITO?", "t": 31.5},
+  "blocos": [...]}
+```
+
+- `titulo`: faixa fixa no topo, do primeiro ao último quadro. Até 6 palavras, em 1 ou 2 linhas (a segunda sai na cor do estilo); um texto só (`"titulo": "O combinado tem que estar escrito"`) é dividido em duas linhas parecidas. Não precisa ser palavra exata da fala e não entra na checagem palavra a palavra. Linha com mais de 20 letras sai com letra menor. Com título, o vídeo desce 250 px (fica uma tarja preta no topo, zona que a interface das redes já cobre; o verificador não a conta como barra), a legenda e os blocos descem junto e a legenda fica grossa.
+- `legenda`: `"grossa"` (peso 800, 74 px) ou `"fina"`. Sem o campo: grossa quando há título; senão, a do estilo.
+- `convite`: faixa na cor do estilo com uma pergunta e a linha "Comenta aqui embaixo" (`"linha"` troca o texto; `"linha": ""` tira). Entra em `t` (tempo do corte; sem `t`, nos últimos 5 s) e fica até o fim, no mínimo 2 s. Tem de entrar depois do último bloco ou cartão.
+- No perfil: `"titulo_fixo": true` faz o `previa` e o `finalizar` avisarem quando um corte de `REELS` vem sem título; `"legenda": "grossa"` vale para todos os cortes da pessoa.
 - `nome`: nome do arquivo final (sem `:` nem parênteses); `pasta`: `REELS` ou `STORIES`.
 
 ## Estilo laranja (mesmo fluxo, outro edicao.json)
@@ -135,6 +149,7 @@ Um perfil é um arquivo `NOME.json` na pasta `perfis` da pasta do usuário (`~/.
 - `idioma`: idioma da fala para a transcrição (padrão `pt-BR`). O estilo foi feito e testado em português.
 - `regras`: o `iniciar` mostra ao agente como regras do dono do vídeo (o que aceita e recusa em corte, título e tom).
 - `correcoes`: palavras que a transcrição erra sempre, no formato `["como vem", ["como", "deve", "ficar"]]`.
+- `titulo_fixo` e `legenda`: o formato com título e a legenda grossa como padrão da pessoa (veja "Formato com título").
 
 Os perfis, os aprendizados (`aprendizados.md`) e a chave da transcrição ficam na pasta do usuário e continuam lá quando a ferramenta é atualizada.
 

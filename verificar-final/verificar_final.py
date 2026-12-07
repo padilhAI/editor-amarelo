@@ -6,7 +6,7 @@ sem barras pretas, sem tremor, sem imagem congelada, sem pausa longa, sem áudio
 e a abertura com imagem desde o primeiro quadro.
 
 Uso:
-  verificar_final.py VIDEO [--json] [--sem-tremor] [--pausa-max 1.0] [--congelado-max 2.0]
+  verificar_final.py VIDEO [--json] [--sem-tremor] [--pausa-max 1.0] [--congelado-max 2.0] [--topo-livre 250]
 Saída: lista de PROBLEMA/AVISO; código 0 = aprovado, 2 = reprovado.
 Com --json imprime {"problemas": [...], "avisos": [...], "medidas": {...}}.
 
@@ -44,8 +44,9 @@ def info(arq):
     return int(v['width']), int(v['height']), float(j['format']['duration']), a is not None
 
 
-def barras(arq, w, h, dur):
-    """Faixas pretas fixas nas bordas (letterbox/pillarbox), por cropdetect em ~2 quadros/s."""
+def barras(arq, w, h, dur, topo_livre=0):
+    """Faixas pretas fixas nas bordas (letterbox/pillarbox), por cropdetect em ~2 quadros/s. `topo_livre` (px num
+    quadro de 1920 de altura) é a tarja do formato com título: até essa altura o preto no topo é do formato."""
     fps = min(2.0, 60.0 / max(dur, 1))
     r = rodar(['ffmpeg', '-nostdin', '-hide_banner', '-i', arq, '-vf',
                'fps=%.4f,cropdetect=limit=0.07:round=2:reset=1' % fps, '-an', '-f', 'null', '-'])
@@ -58,7 +59,7 @@ def barras(arq, w, h, dur):
             lados['esquerda'] += 1
         if (w - cx - cw) / w >= LIMITES['barra_min']:
             lados['direita'] += 1
-        if cy / h >= LIMITES['barra_min']:
+        if cy / h - topo_livre / 1920.0 >= LIMITES['barra_min']:
             lados['topo'] += 1
         if (h - cy - ch) / h >= LIMITES['barra_min']:
             lados['base'] += 1
@@ -159,13 +160,13 @@ def tremor(arq, dur, ignorar=()):
     return float(np.sqrt(np.mean(r ** 2))), None
 
 
-def verificar(arq, sem_tremor=False, pausa_max=None, congelado_max=None, ignorar_tremor=()):
+def verificar(arq, sem_tremor=False, pausa_max=None, congelado_max=None, ignorar_tremor=(), topo_livre=0):
     pausa_max = pausa_max or LIMITES['pausa_max']
     congelado_max = congelado_max or LIMITES['congelado_max']
     w, h, dur, tem_audio = info(arq)
     problemas, avisos, medidas = [], [], {'largura': w, 'altura': h, 'duracao': round(dur, 2)}
 
-    lados, mb = barras(arq, w, h, dur)
+    lados, mb = barras(arq, w, h, dur, topo_livre)
     medidas.update(mb)
     if lados:
         problemas.append('barras pretas (%s): o vídeo não preenche o quadro. Refaça o enquadramento cortando '
@@ -222,8 +223,10 @@ def main():
     ap.add_argument('--congelado-max', type=float)
     ap.add_argument('--ignorar-tremor', type=intervalos, default=(), metavar='T0-T1,...',
                     help='trechos em segundos fora da medida de tremor (B-roll), ex. 3.2-5.0,9-10.5')
+    ap.add_argument('--topo-livre', type=float, default=0, metavar='PX',
+                    help='altura (px em 1920) da tarja preta do formato com título, que não conta como barra')
     a = ap.parse_args()
-    r = verificar(a.video, a.sem_tremor, a.pausa_max, a.congelado_max, a.ignorar_tremor)
+    r = verificar(a.video, a.sem_tremor, a.pausa_max, a.congelado_max, a.ignorar_tremor, a.topo_livre)
     if a.json:
         print(json.dumps(r, ensure_ascii=False))
     else:

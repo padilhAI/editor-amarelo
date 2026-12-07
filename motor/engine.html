@@ -27,6 +27,18 @@ html,body{margin:0;padding:0;background:#000}
   background:linear-gradient(160deg,#ffbe6e 0%,#ff7f1a 45%,#d95400 100%);
   box-shadow:inset 0 6px 10px rgba(255,255,255,.45),inset 0 -8px 14px rgba(90,30,0,.45),0 10px 30px rgba(0,0,0,.45),0 0 40px rgba(255,130,30,.4)}
 .check svg{position:absolute;left:18%;top:18%;width:64%;height:64%}
+/* formato com título: faixa fixa no topo do vídeo e convite para comentar no fim */
+#titulo{position:absolute;left:0;width:1080px;top:262px;display:none;text-align:center;pointer-events:none}
+#titulo .tbox{display:inline-block;background:rgba(10,6,3,.92);border-radius:26px;padding:20px 38px 24px;box-shadow:0 14px 40px rgba(0,0,0,.55);border:3px solid #ff8c1a}
+#titulo .tl{display:block;font-family:Mont;font-weight:900;font-size:60px;line-height:1.02;letter-spacing:-0.035em;text-transform:uppercase;color:#fff;white-space:nowrap}
+#titulo .tl.acc{color:#ff8c1a}
+#titulo.amarelo .tbox{border-color:#ffc21a}
+#titulo.amarelo .tl.acc{color:#ffc21a}
+#cta{position:absolute;left:0;width:1080px;top:1430px;display:none;text-align:center;pointer-events:none}
+#cta .cbox{display:inline-block;background:#ff8c1a;border-radius:22px;padding:14px 30px 18px;box-shadow:0 12px 34px rgba(0,0,0,.5)}
+#cta.amarelo .cbox{background:#ffc21a}
+#cta .cl{display:block;font-family:Mont;font-weight:900;font-size:46px;line-height:1.05;letter-spacing:-0.03em;color:#140800;white-space:nowrap}
+#cta .cs{display:block;font-family:Mont;font-weight:700;font-size:36px;line-height:1.15;letter-spacing:-0.02em;color:#140800;white-space:nowrap}
 </style></head>
 <body><div id="stage">
   <img id="vid" class="full">
@@ -36,6 +48,8 @@ html,body{margin:0;padding:0;background:#000}
   <div id="locks" class="full" style="pointer-events:none"></div>
   <div id="cap"></div>
   <div id="fx" class="full"></div>
+  <div id="titulo"><div class="tbox"></div></div>
+  <div id="cta"><div class="cbox"></div></div>
 </div>
 <script>
 const S = {};
@@ -289,6 +303,16 @@ window.setup=async function(plan){
   const cap=document.getElementById('cap');
   if(plan.style==='laranja') Object.assign(cap.style,{fontWeight:800,fontSize:'74px',letterSpacing:'-0.045em'});
   else Object.assign(cap.style,{fontWeight:700,fontSize:'48px',letterSpacing:'-0.045em'});
+  // formato com título (plan.titulo): o vídeo desce (vidY), a legenda e os blocos também (capY, textY) e a faixa fica fixa no topo
+  if(plan.capGrossa) Object.assign(cap.style,{fontWeight:800,fontSize:'74px',letterSpacing:'-0.045em'});
+  if(plan.capY) cap.style.top=plan.capY+'px';
+  if(plan.vidY) document.getElementById('vid').style.top=plan.vidY+'px';
+  const faixa=(sel,linhas,max)=>{ const box=document.querySelector(sel); box.textContent='';
+    for(const l of linhas){ const s=document.createElement('span'); s.className=l.cls||'cl'; s.textContent=l.text; box.appendChild(s);
+      box.parentElement.style.display='block'; fit(s,max,parseInt(getComputedStyle(s).fontSize)); box.parentElement.style.display='none'; } };
+  if(plan.titulo){ const te=document.getElementById('titulo'); if(plan.style==='amarelo') te.classList.add('amarelo'); if(plan.tituloY) te.style.top=plan.tituloY+'px';
+    faixa('#titulo .tbox',plan.titulo.map(l=>({text:l.text,cls:'tl'+(l.acc?' acc':'')})),900); te.style.display='block'; }
+  if(plan.cta){ if(plan.style==='amarelo') document.getElementById('cta').classList.add('amarelo'); faixa('#cta .cbox',plan.cta.lines,900); }
   S.locks=(plan.locks||[]).map(buildLock);
   S.cards=(plan.cards||[]).map(buildCard);
   return true;
@@ -334,6 +358,10 @@ window.renderFrame=async function(t){
     const covered=x=>(P.pics||[]).some(p=>(p.kind==='card'||p.kind==='pip')&&x>=p.t0&&x<p.t1)||(P.pauses||[]).some(p=>x>=p.at&&x<p.at+p.dur);
     for(const c of P.caps||[]) if(t>=c.t0&&t<c.t1&&!covered(t)){ cap.textContent=c.text; const k=eo((t-c.t0)/0.08); cap.style.opacity=k; cap.style.transform=`scale(${(0.94+0.06*k).toFixed(3)})`; }
   }
+  // convite para comentar: entra em P.cta.t0 e fica até o fim; a legenda sobe para não encostar nele
+  if(P.cta){ const ce=document.getElementById('cta'); const on=t>=P.cta.t0&&!black&&!(pic&&pic.kind==='card'); ce.style.display=on?'block':'none';
+    if(on){ const k=eo((t-P.cta.t0)/0.3); ce.style.opacity=k; ce.style.transform=`translateY(${(30*(1-k)).toFixed(1)}px)`; }
+    cap.style.top=(on?(P.cta.capY||1250):(P.capY||1060))+'px'; }
   document.getElementById('vign').style.display=(pic&&pic.kind!=='broll')||black?'none':'block';
   return true;
 };
@@ -343,6 +371,7 @@ window.visibleText=function(){
   const walk=(el,op)=>{
     const cs=getComputedStyle(el);
     if(cs.display==='none'||cs.visibility==='hidden') return;
+    if(el.id==='titulo'||el.id==='cta') return;   // não são fala: ficam fora da conferência palavra a palavra
     const o=op*parseFloat(cs.opacity||1);
     for(const n of el.childNodes){
       if(n.nodeType===3){ if(o>0.5&&n.textContent.trim()) out.push(n.textContent); }

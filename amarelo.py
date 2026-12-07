@@ -60,6 +60,13 @@ PAUSA_FRASE_NOVA = 0.3   # pausa (s) que, seguida de maiúscula, marca frase nov
 ABERTURA_ALVO, ABERTURA_LIMITE = 3.0, 4.0
 ABERTURA_FOLGA = 0.05   # um quadro e meio: 3,02 s conta como 3 s
 PASTAS_SEM_REGRA_DE_ABERTURA = ('STORIES',)
+# Formato com título ("titulo" no edicao.json): faixa fixa no topo do começo ao fim. O vídeo desce para a faixa não cobrir
+# a cabeça (fica uma tarja preta no topo, zona que a interface das redes já cobre); a legenda e os blocos descem junto.
+TITULO_PALAVRAS, TITULO_LINHAS = 6, 2
+TITULO_LETRAS = 20   # por linha; acima disso o motor encolhe a letra para caber
+FORMATO_TITULO = {'vidY': 250, 'capY': 1330, 'textY': 1390}   # px no quadro de 1080x1920
+CONVITE_CAP_Y = 1250   # com o convite na tela, a legenda sobe para não encostar nele
+CONVITE_MINIMO = 2.0   # s que o convite precisa ficar na tela
 
 
 # ---------------------------------------------------------------- utilidades
@@ -117,6 +124,31 @@ def julgar_abertura(ws):
         return 'aviso', ('ABERTURA: a primeira frase fecha em %.1f s ("%s"); o alvo é %g s e o limite %g s. Encurte a abertura se der.'
                          % (t, frase, ABERTURA_ALVO, ABERTURA_LIMITE))
     return 'ok', 'abertura: a primeira frase fecha em %.1f s ("%s")' % (t, frase)
+
+
+def linhas_do_titulo(t):
+    """(linhas, erro) do título fixo. `t` é o "titulo" do edicao.json: uma lista de 1 ou 2 linhas, ou um texto só, que é
+    dividido em duas linhas de tamanho parecido quando passa de 3 palavras ou não cabe numa linha."""
+    if isinstance(t, str):
+        ps = t.split()
+        if len(ps) < 2 or (len(ps) <= 3 and len(t.strip()) <= TITULO_LETRAS):
+            linhas = [' '.join(ps)]
+        else:
+            k = min(range(1, len(ps)), key=lambda i: abs(len(' '.join(ps[:i])) - len(' '.join(ps[i:]))))
+            linhas = [' '.join(ps[:k]), ' '.join(ps[k:])]
+    elif isinstance(t, (list, tuple)):
+        linhas = [' '.join(str(x).split()) for x in t]
+    else:
+        return [], 'título: use um texto ou uma lista de 1 ou 2 linhas ("titulo": ["Primeira linha", "segunda linha"])'
+    linhas = [l for l in linhas if l]
+    if not linhas:
+        return [], 'título vazio'
+    if len(linhas) > TITULO_LINHAS:
+        return [], 'título com %d linhas; o máximo são %d' % (len(linhas), TITULO_LINHAS)
+    palavras = sum(len(l.split()) for l in linhas)
+    if palavras > TITULO_PALAVRAS:
+        return [], 'título com %d palavras ("%s"); o máximo são %d, para ler de relance' % (palavras, ' / '.join(linhas), TITULO_PALAVRAS)
+    return linhas, None
 
 
 def die(msg):
@@ -1629,6 +1661,44 @@ def montar_plano(pr, ed, pk):
         plano['lut'] = lut
     if ed.get('textY'):
         plano['textY'] = ed['textY']
+    if ed.get('titulo'):
+        linhas, erro = linhas_do_titulo(ed['titulo'])
+        if erro:
+            erros.append(erro)
+        else:   # a última de duas linhas vai na cor do estilo
+            plano['titulo'] = [dict({'text': l}, **({'acc': True} if len(linhas) > 1 and n == len(linhas) - 1 else {})) for n, l in enumerate(linhas)]
+            plano.update({k: v for k, v in FORMATO_TITULO.items() if k != 'textY' or 'textY' not in plano})
+            for l in linhas:
+                if len(l) > TITULO_LETRAS:
+                    avisos.append('título: a linha "%s" tem %d letras e vai sair com letra menor; até %d ela sai inteira' % (l, len(l), TITULO_LETRAS))
+    elif pr.perfil.get('titulo_fixo') and pasta not in PASTAS_SEM_REGRA_DE_ABERTURA:
+        avisos.append('TÍTULO: o perfil pede título fixo no topo e este corte não tem. Ponha "titulo": ["Primeira linha", '
+                      '"segunda linha"] no edicao.json (até %d palavras).' % TITULO_PALAVRAS)
+    legenda = ed.get('legenda') or pr.perfil.get('legenda') or ('grossa' if 'titulo' in plano else None)
+    if legenda not in (None, 'grossa', 'fina'):
+        erros.append('"legenda" é "grossa" ou "fina" (veio "%s")' % legenda)
+    elif legenda == 'grossa':
+        plano['capGrossa'] = True
+    cv = ed.get('convite')
+    if cv:
+        pergunta = ' '.join(str(cv.get('pergunta') or '').split()) if isinstance(cv, dict) else ''
+        try:
+            t_cv = float(cv['t']) if cv.get('t') is not None else max(0.0, dur - 5.0)
+        except (TypeError, ValueError, AttributeError):
+            pergunta, t_cv = '', 0.0
+        depois = [y for x, y in faixas if (x, y) not in faixas_br and y > t_cv + 0.05]
+        if not pergunta:
+            erros.append('convite: use {"pergunta": "A PERGUNTA?", "t": segundo do corte em que ele entra} ("t" é opcional: sem ele, '
+                         'entra nos últimos 5 s; "linha" troca o "Comenta aqui embaixo")')
+        elif not (0 < t_cv <= dur - CONVITE_MINIMO):
+            erros.append('convite em %.1f s: ele precisa de pelo menos %g s na tela (o corte tem %.1f s)' % (t_cv, CONVITE_MINIMO, dur))
+        elif depois:
+            erros.append('convite em %.1f s: há bloco ou cartão ainda falando até %.1f s; o convite entra depois do último destaque' % (t_cv, max(depois)))
+        else:
+            linha = ' '.join(str(cv.get('linha', 'Comenta aqui embaixo')).split())
+            plano['cta'] = {'t0': round(t_cv, 2), 'capY': CONVITE_CAP_Y,
+                            'lines': [{'text': pergunta}] + ([{'text': linha, 'cls': 'cs'}] if linha else [])}
+            marcas.append((round(min(dur - 0.2, t_cv + 0.8), 2), 'convite'))
 
     def shift(bt):
         return bt + sum(p['dur'] for p in pauses if bt >= p['at'])
@@ -1704,8 +1774,9 @@ def cmd_previa(a):
 
 
 # ---------------------------------------------------------------- finalizar
-def conferir(arq, sem_rosto=()):
-    """sem_rosto: trechos (início, fim) do corte final em que a tela não é o enquadramento do rosto (B-roll)."""
+def conferir(arq, sem_rosto=(), topo_livre=0):
+    """sem_rosto: trechos (início, fim) do corte final em que a tela não é o enquadramento do rosto (B-roll).
+    topo_livre: altura (px em 1920) da tarja preta do formato com título, que não conta como barra."""
     info = json.loads(run(['ffprobe', '-v', 'error', '-show_streams', '-show_format', '-of', 'json', arq]).stdout)
     v = next(s for s in info['streams'] if s['codec_type'] == 'video')
     au = next((s for s in info['streams'] if s['codec_type'] == 'audio'), None)
@@ -1727,14 +1798,14 @@ def conferir(arq, sem_rosto=()):
     resumo = '%sx%s, %.2f fps, %.1f s, %.1f MB, áudio %s LUFS (E %s / D %s dB)' % (
         v['width'], v['height'], float(Fraction(v['r_frame_rate'])), dur, Path(arq).stat().st_size / 1e6, lufs,
         '%.0f' % rms[0] if rms else '?', '%.0f' % rms[1] if len(rms) > 1 else '?')
-    vp, va = verificar_final(arq, sem_rosto)
+    vp, va = verificar_final(arq, sem_rosto, topo_livre)
     problemas += vp
     if va:
         resumo += ' | avisos: ' + '; '.join(va)
     return dur, resumo, problemas
 
 
-def verificar_final(arq, sem_rosto=()):
+def verificar_final(arq, sem_rosto=(), topo_livre=0):
     """Verificador do vídeo final (verificar-final/, nesta pasta): barras pretas, tremor, imagem
     congelada, pausa longa, áudio estourado e abertura preta. Roda no Python da base (tem numpy, para o tremor).
     Instalação sem o verificador (pacote em outra máquina): segue sem ele, com aviso. Os trechos sem_rosto
@@ -1743,6 +1814,8 @@ def verificar_final(arq, sem_rosto=()):
     if not script.is_file():
         return [], ['verificador comum ausente nesta instalação (barras, tremor, congelado, pausa e pico não conferidos)']
     extra = ['--ignorar-tremor', ','.join('%.2f-%.2f' % (a, b) for a, b in sem_rosto)] if sem_rosto else []
+    if topo_livre:
+        extra += ['--topo-livre', str(int(topo_livre))]
     r = run([python_base(), '-I', str(script), '--json'] + extra + [arq], check=False)
     try:
         j = json.loads(r.stdout.strip().split('\n')[-1])
@@ -1822,7 +1895,8 @@ def cmd_finalizar(a):
             print('   versão anterior guardada: %s' % g)
         qa = re.search(r'QA .*?: (\d+) quadros, (\d+) palavras, faltando (\d+), atrasadas (\d+), fora da área segura (\d+)', out)
         detalhes = [l.strip() for l in out.split('\n') if re.match(r'^\s*(FALTA|ATRASO|FORA DA ÁREA SEGURA)', l) or 'AVISO' in l or 'não bate' in l]
-        dur, resumo, problemas = conferir(plano['out'], [(p['t0'], p['t1']) for p in plano.get('pics', []) if p.get('kind') == 'broll'])
+        dur, resumo, problemas = conferir(plano['out'], [(p['t0'], p['t1']) for p in plano.get('pics', []) if p.get('kind') == 'broll'],
+                                          plano.get('vidY', 0))
         if not qa:
             problemas.append('a checagem quadro a quadro não rodou')
         elif any(int(x) for x in qa.groups()[2:]):

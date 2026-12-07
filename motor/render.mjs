@@ -185,6 +185,10 @@ const page_plan = {
   pauses: pauses.map(p => ({ at: shift(p.at) - p.dur, dur: p.dur })),
   caps: buildCaps(), locks: LOCKS.map(shiftLock), cards: CARDS.map(shiftCard),
   fx: FX.map(f => ({ ...f, t: shift(f.t) })), fadeout: plan.fadeout != null ? shift(plan.fadeout) : null,
+  // formato com título: faixa fixa no topo, vídeo deslocado, legenda e blocos mais abaixo, legenda grossa, convite no fim
+  titulo: plan.titulo || null, tituloY: plan.tituloY || null, vidY: plan.vidY || 0, capY: plan.capY || null, textY: plan.textY || null,
+  capGrossa: !!plan.capGrossa,
+  cta: plan.cta ? { ...plan.cta, t0: shift(plan.cta.t0) } : null,
 };
 // ---------- efeitos sonoros ----------
 // plan.sfxDir = pasta dos arquivos; plan.sfxLib = tabela { evento: { f: arquivo, pico: segundo do ataque dentro do

@@ -155,6 +155,13 @@ Edição correspondente (`_trabalho/edicao.json` é uma lista com um item por co
 ]
 ```
 
+### Formato com título (os dois estilos)
+
+Use quando o pedido, o perfil (`"titulo_fixo": true`) ou os aprendizados pedirem título na tela; sem pedido, não use.
+- `"titulo": ["Primeira linha", "segunda linha"]` no corte: faixa fixa no topo do começo ao fim, até 6 palavras no total. É a ideia do corte dita de relance (pode repetir o gancho), em caixa normal: o motor põe em maiúsculas. Não é palavra exata da fala.
+- Com título, a legenda sai grossa e o vídeo desce para a faixa não cobrir a cabeça. Confira na folha da prévia que a faixa não encosta no cabelo; se encostar, peça a base mais aberta (`"enquadramento": {"folga": 1.3}` nesse corte do `cortes.json`, depois `cortar` e `base`).
+- `"convite": {"pergunta": "A PERGUNTA?", "t": 31.5}`: faixa com a pergunta e "Comenta aqui embaixo" nos últimos segundos (sem `t`, os últimos 5 s). Só depois do último bloco ou cartão; a pergunta é sobre a ideia do corte e cabe numa linha.
+
 ### Se o estilo for laranja
 
 O `iniciar` mostra `estilo: laranja` quando o pedido ou o perfil pede esse estilo (sem pedido, é o amarelo). Mesmo fluxo e mesma regra das palavras exatas; mudam as peças (formato completo no manual, seção "Estilo laranja"):
