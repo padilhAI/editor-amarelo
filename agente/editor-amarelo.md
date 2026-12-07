@@ -64,6 +64,7 @@ Leia a transcrição inteira antes de escolher. O arquivo traz `[mm:ss segundos]
 
 Um bom corte é **uma ideia fechada**, que funciona para quem nunca viu o vídeo:
 - **Começa num gancho**: a primeira frase já prende sozinha (uma pergunta, uma afirmação forte, um número, um contraste). Não comece em "então", "e aí", nem em frase que depende do que veio antes ("isso", "ele", "essa parte" sem dizer o quê).
+- **A primeira frase fecha em até 3 s, no máximo 4 s** (Reels, TikTok e Shorts; Stories ficam fora): quem para de rolar precisa ouvir uma ideia inteira antes de decidir se fica. O `cortar` mostra em quanto tempo ela fecha; acima de 3 s ele avisa, e acima de 4 s a prévia e o `finalizar` recusam o corte. Se a frase que diz a ideia está no meio do trecho, ponha-a como primeiro `span` do corte (os trechos entram na ordem em que você lista) e deixe a explicação vir depois.
 - **Vai até a conclusão**: a prova, o "como" ou a frase que fecha. Cortes que param no número de impacto ou no meio do raciocínio já foram reprovados. Confira na transcrição o que vem depois do seu fim: se a ideia continua, estenda.
 - **30 a 65 s** para reel. Story (se pedirem): 15 a 35 s.
 - **Só entra corte bom ou forte.** Quatro fortes valem mais que oito mornos. Num vídeo de 40 min costumam sair de 4 a 8; se o pedido der um número, siga-o, mas não complete a cota com corte fraco — avise.

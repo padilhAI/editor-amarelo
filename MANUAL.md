@@ -44,6 +44,7 @@ Outros:
 
 - `key`: minúsculas, números e hífen. `a`: segundo aproximado na fonte onde o trecho começa; `de`/`ate`: primeiras e últimas palavras **exatas** (como na transcrição). `b` (opcional): segundo aproximado do fim, obrigatório quando o trecho passa de ~100 s.
 - `sem`: o que sai de dentro do trecho (gaguejo, repetição, "entendeu?", nome ou número sensível). O que está entre `[colchetes]` sai; as palavras de fora são só contexto para achar o lugar.
+- Abertura (Reels, TikTok e Shorts; a pasta `STORIES` fica fora): a primeira frase do corte fecha em até 3 s. O `cortar` mostra o tempo e avisa acima de 3 s; acima de 4 s a prévia e o `finalizar` param com `ERRO`. Os `spans` entram na ordem da lista, então a frase de abertura pode vir de um ponto mais adiante da fala. Se a frase fecha antes e a transcrição pôs vírgula, corrija a pontuação no `correcoes.json` (`[["topo", ["topo."]]]`).
 - `silencio`: pausas maiores que 0,8 s entre palavras são encurtadas para ~0,25 s por padrão; `"silencio": 0.6` aperta mais, `"silencio": false` desliga.
 - `fonte`: id da fonte, só quando o projeto tem mais de um vídeo.
 - `enquadramento` (opcional, por corte): `{"centrar": true, "folga": 1.3}` força o close centrado na cabeça e/ou mais aberto. O normal é não usar: a base confere e corrige sozinha (abaixo).
