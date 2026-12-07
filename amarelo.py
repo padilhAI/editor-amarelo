@@ -55,6 +55,11 @@ FIM_DE_FRASE = re.compile(r'[.!?…]["\')\]]*$')
 MULETA_FINAL = re.compile(r'(?:né|tá|está|entendeu|certo|sabe|viu|beleza|ok|não é|tá bom|tá certo|concorda)[?!.…]',
                           re.I)
 PAUSA_FRASE_NOVA = 0.3   # pausa (s) que, seguida de maiúscula, marca frase nova onde a transcrição pôs vírgula
+# Abertura de Reels, TikTok e Shorts: a primeira frase do corte fecha até o alvo; passou do limite, o corte não sai.
+# Decisão do dono em 07/12/2026: nos TikToks medidos, a retenção aos 3 s caía quando a frase de abertura demorava a fechar.
+ABERTURA_ALVO, ABERTURA_LIMITE = 3.0, 4.0
+ABERTURA_FOLGA = 0.05   # um quadro e meio: 3,02 s conta como 3 s
+PASTAS_SEM_REGRA_DE_ABERTURA = ('STORIES',)
 
 
 # ---------------------------------------------------------------- utilidades
@@ -73,6 +78,45 @@ def fecha_frase(ultima, W, i):
     letras = re.sub(r'\W', '', texto[0])
     abre = letras[:1].isupper() and (len(letras) == 1 or not letras.isupper())   # "Por" sim, "IA" não
     return abre and seg[0]['start'] - W[i]['end'] >= PAUSA_FRASE_NOVA
+
+
+def abertura(ws):
+    """Quando a primeira frase do corte fecha: (segundos, frase). `ws` são as palavras do corte, no tempo do corte
+    ("word", "start", "end"; "id" e "src_start"/"src_end" quando vêm do picks.json). A frase fecha na primeira palavra
+    com ponto, interrogação ou exclamação, ou onde a fala seguinte abre frase nova (maiúscula depois de emenda ou de
+    pausa), como no fecha_frase. Corte sem nenhuma frase fechada: (None, começo do texto)."""
+    for k, w in enumerate(ws):
+        prox = ws[k + 1] if k + 1 < len(ws) else None
+        fim = min(w['end'], prox['start']) if prox and prox['start'] > w['start'] else w['end']   # a transcrição estica o fim da palavra
+        if FIM_DE_FRASE.search(w['word']):
+            return fim, ' '.join(x['word'] for x in ws[:k + 1])
+        if prox is None:
+            break
+        letras = re.sub(r'\W', '', prox['word'])
+        if not (letras[:1].isupper() and (len(letras) == 1 or not letras.isupper())):
+            continue
+        emenda = 'id' in w and 'id' in prox and prox['id'] != w['id'] and prox['id'] != w.get('id_fim', w['id']) + 1
+        pausa = prox.get('src_start', prox['start']) - w.get('src_end', w['end'])
+        if emenda or pausa >= PAUSA_FRASE_NOVA:
+            return fim, ' '.join(x['word'] for x in ws[:k + 1])
+    return None, ' '.join(x['word'] for x in ws[:14])
+
+
+def julgar_abertura(ws):
+    """(nível, mensagem) da regra de abertura: nível 'ok', 'aviso' (passou do alvo) ou 'erro' (passou do limite)."""
+    t, frase = abertura(ws)
+    if t is None:
+        return 'erro', ('ABERTURA: o corte não tem nenhuma frase fechada (começa em "%s…"). Em Reels, TikTok e Shorts a primeira '
+                        'frase fecha em até %g s (no máximo %g s).' % (frase, ABERTURA_ALVO, ABERTURA_LIMITE))
+    if t > ABERTURA_LIMITE + ABERTURA_FOLGA:
+        return 'erro', ('ABERTURA LONGA: a primeira frase só fecha em %.1f s ("%s"). Em Reels, TikTok e Shorts ela fecha em até %g s '
+                        '(no máximo %g s): abra o corte numa frase curta que diga a ideia sozinha (ela pode vir de outro ponto da fala, '
+                        'como primeiro trecho) e rode o "cortar" de novo. Se a frase fecha antes e a transcrição pôs vírgula, corrija a '
+                        'pontuação em _trabalho/correcoes.json.' % (t, frase, ABERTURA_ALVO, ABERTURA_LIMITE))
+    if t > ABERTURA_ALVO + ABERTURA_FOLGA:
+        return 'aviso', ('ABERTURA: a primeira frase fecha em %.1f s ("%s"); o alvo é %g s e o limite %g s. Encurte a abertura se der.'
+                         % (t, frase, ABERTURA_ALVO, ABERTURA_LIMITE))
+    return 'ok', 'abertura: a primeira frase fecha em %.1f s ("%s")' % (t, frase)
 
 
 def die(msg):
@@ -882,6 +926,8 @@ def cmd_cortar(a):
         if ult and not fecha_frase(ult['word'], pr.palavras(pk['fonte']), ult.get('id_fim', ult['id'])):
             print('   AVISO: o corte termina no meio da frase ("… %s"). Estenda o último trecho até o fim da frase '
                   'ou corte antes dela, salvo se for de propósito.' % ' '.join(ws[-4:]))
+        nivel, msg = julgar_abertura(pk['words'])
+        print('   %s%s' % ({'ok': '', 'aviso': 'AVISO: ', 'erro': 'NÃO PASSA (vale para cortes fora da pasta STORIES): '}[nivel], msg))
     print('\nPróximo passo: rodar "amarelo base -p ..." (pode ser em segundo plano) e escrever %s' % (pr.T / 'edicao.json'))
 
 
@@ -1552,6 +1598,10 @@ def montar_plano(pr, ed, pk):
     faixas += faixas_br   # no laranja, imagem também é destaque
     if not locks and not cards:
         erros.append('edição sem nenhum bloco nem cartão')
+    if ed.get('pasta', 'REELS') not in PASTAS_SEM_REGRA_DE_ABERTURA:
+        nivel, msg = julgar_abertura(pk['words'])
+        if nivel != 'ok':
+            (erros if nivel == 'erro' else avisos).append(msg)
     if inicios and min(inicios) > 0.35:
         avisos.append('ABERTURA: o primeiro destaque só entra em %.1f s. A frase-gancho precisa estar na tela desde o quadro 0 (primeiro bloco em t=0, com as primeiras palavras da fala).' % min(inicios))
     # ritmo: tempo só de legenda = do fim de um destaque (última palavra dele) até a primeira palavra do seguinte
