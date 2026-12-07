@@ -67,6 +67,7 @@ TITULO_LETRAS = 20   # por linha; acima disso o motor encolhe a letra para caber
 FORMATO_TITULO = {'vidY': 250, 'capY': 1330, 'textY': 1390}   # px no quadro de 1080x1920
 CONVITE_CAP_Y = 1250   # com o convite na tela, a legenda sobe para não encostar nele
 CONVITE_MINIMO = 2.0   # s que o convite precisa ficar na tela
+AJUSTE_DE_EMENDA = 0.6   # s: até onde "ini"/"fim" do trecho podem se afastar da palavra que abre ou fecha o trecho
 
 
 # ---------------------------------------------------------------- utilidades
@@ -838,6 +839,23 @@ def montar_picks(pr):
                 j = achar(W, s['ate'], W[i]['start'], s['a'] + 100, ultimo=True, key=key, minimo=i)
             st = max(W[i]['start'] - 0.10, (W[i - 1]['end'] + W[i]['start']) / 2 if i > 0 else 0)
             en = min(W[j]['end'] + 0.22, W[j + 1]['start'] - 0.02 if j + 1 < len(W) else 1e9)
+            # "ini"/"fim": ponto exato na fonte, para quando a escuta do final acusa resto de palavra vizinha na emenda
+            for campo, ref, nome in (('ini', W[i]['start'], 'começo'), ('fim', W[j]['end'], 'fim')):
+                if s.get(campo) is None:
+                    continue
+                try:
+                    v = float(s[campo])
+                except (TypeError, ValueError):
+                    die('[%s] "%s" é um tempo em segundos na fonte (veio %r)' % (key, campo, s[campo]))
+                if abs(v - ref) > AJUSTE_DE_EMENDA:
+                    die('[%s] "%s": %.2f s está a mais de %g s do %s do trecho (%.2f s). Esse campo só acerta a emenda; para mudar '
+                        'o trecho, mude "de"/"ate".' % (key, campo, v, AJUSTE_DE_EMENDA, nome, ref))
+                if campo == 'ini':
+                    st = v
+                else:
+                    en = v
+            if en <= st:
+                die('[%s] trecho "%s": o fim (%.2f s) fica antes do começo (%.2f s)' % (key, s['de'], en, st))
             pula = set()
             for sk in s.get('sem', []):
                 toks, flags, dentro, limpo = sk.split(), [], False, []
@@ -864,8 +882,8 @@ def montar_picks(pr):
 
             def fecha(e):
                 spans.append({'start': round(estado['seg'], 3), 'end': round(e, 3)})
-                for m in estado['cur']:
-                    words.append((m, st_acc[0] + W[m]['start'] - estado['seg'], st_acc[0] + W[m]['end'] - estado['seg']))
+                for m in estado['cur']:   # "ini" depois do começo que a transcrição marcou: a palavra não começa antes do pedaço
+                    words.append((m, st_acc[0] + max(0.0, W[m]['start'] - estado['seg']), st_acc[0] + max(0.05, W[m]['end'] - estado['seg'])))
                 st_acc[0] += e - estado['seg']
                 estado['cur'] = []
 
@@ -1824,6 +1842,55 @@ def verificar_final(arq, sem_rosto=(), topo_livre=0):
     return j.get('problemas', []), j.get('avisos', [])
 
 
+def emendas_do_corte(pk, pausas=()):
+    """Instantes do vídeo final em que dois pedaços da fonte se juntam (trecho tirado, silêncio encurtado, troca de trecho)."""
+    out, acc = [], 0.0
+    for s in pk['spans'][:-1]:
+        acc += s['end'] - s['start']
+        out.append(round(acc + sum(p['dur'] for p in pausas if acc >= p['at']), 3))
+    return out
+
+
+def ouvir_final(pr, key, arq, pk, pausas=(), aceitas=()):
+    """Escuta do vídeo final (verificar-final/escuta.py): transcreve o áudio pronto com o Whisper local do config
+    ("whisper": pasta de um modelo faster-whisper, ou o nome de um) e compara com a legenda. Devolve (problemas, avisos):
+    problema = sobra ouvida em cima de emenda, no começo ou colada no fim. É opcional: sem "whisper" no config não roda
+    e não diz nada; com ele e sem conseguir ouvir, segue com um aviso."""
+    script = Path(__file__).resolve().parent / 'verificar-final' / 'escuta.py'
+    modelo = CFG.get('whisper')
+    if not modelo or not script.is_file():
+        return [], []
+    if Path(str(modelo)).expanduser().exists():
+        modelo = str(Path(str(modelo)).expanduser())
+
+    def no_final(t):
+        return t + sum(p['dur'] for p in pausas if t >= p['at'])
+    arq_p = pr.T / 'qa' / (key + '-escuta-palavras.json')
+    jsave(arq_p, [{'word': w['word'], 'start': round(no_final(w['start']), 3), 'end': round(no_final(w['end']), 3)} for w in pk['words']])
+    cmd = [python_base(), '-I', str(script), '--json', '--palavras', str(arq_p), '--modelo', str(modelo), '--ffmpeg', exe('ffmpeg')]
+    emendas = emendas_do_corte(pk, pausas)
+    if emendas:
+        cmd += ['--emendas', ','.join('%.3f' % e for e in emendas)]
+    if aceitas:
+        cmd += ['--aceitas', ','.join(str(x) for x in aceitas)]
+    r = run(cmd + [arq], check=False)
+    try:
+        arq_p.unlink()
+    except OSError:
+        pass
+    try:
+        j = json.loads(r.stdout.strip().split('\n')[-1])
+    except (ValueError, IndexError):
+        return [], ['a escuta do vídeo final não rodou: %s' % (r.stderr or r.stdout)[-200:].strip()]
+    if j.get('nao_ouvido'):
+        return [], ['áudio final não ouvido: %s' % j['nao_ouvido']]
+    (pr.T / 'qa' / (key + '-escuta.txt')).write_text(
+        'OUVIDO: %s\n\nLEGENDA: %s\n\nigualdade %.2f | emendas (s): %s\n%s' % (
+            j.get('ouvido', ''), ' '.join(w['word'] for w in pk['words']), j.get('igualdade', 0), ' '.join('%.1f' % e for e in emendas) or 'nenhuma',
+            ''.join('PROBLEMA: %s\n' % x for x in j.get('problemas', [])) + ''.join('AVISO: %s\n' % x for x in j.get('avisos', []))), encoding='utf-8')
+    return ['escuta: ' + x for x in j.get('problemas', [])], ['escuta: ' + x for x in j.get('avisos', [])]
+
+
 def folha_final(pr, key, arq, dur):
     n = 18
     saida = pr.T / 'qa' / (key + '-final.jpg')
@@ -1897,6 +1964,8 @@ def cmd_finalizar(a):
         detalhes = [l.strip() for l in out.split('\n') if re.match(r'^\s*(FALTA|ATRASO|FORA DA ÁREA SEGURA)', l) or 'AVISO' in l or 'não bate' in l]
         dur, resumo, problemas = conferir(plano['out'], [(p['t0'], p['t1']) for p in plano.get('pics', []) if p.get('kind') == 'broll'],
                                           plano.get('vidY', 0))
+        pe, ae = ouvir_final(pr, key, plano['out'], pr.pick(key), plano.get('pauses', []), edicoes(pr)[key].get('escuta_aceita', []))
+        problemas += pe
         if not qa:
             problemas.append('a checagem quadro a quadro não rodou')
         elif any(int(x) for x in qa.groups()[2:]):
@@ -1915,6 +1984,8 @@ def cmd_finalizar(a):
         print('   render em %.0f s (%.1fx o tempo do vídeo), %d Chromes' % (seg, seg / max(dur, 0.1), a.workers))
         for p in problemas:
             print('   PROBLEMA: %s' % p)
+        for x in ae:
+            print('   AVISO: %s' % x)
         for d in detalhes[:25]:
             if 'AVISO' not in d and 'não bate' not in d:
                 print('     ' + d)

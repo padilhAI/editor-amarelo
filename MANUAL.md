@@ -45,6 +45,7 @@ Outros:
 - `key`: minúsculas, números e hífen. `a`: segundo aproximado na fonte onde o trecho começa; `de`/`ate`: primeiras e últimas palavras **exatas** (como na transcrição). `b` (opcional): segundo aproximado do fim, obrigatório quando o trecho passa de ~100 s.
 - `sem`: o que sai de dentro do trecho (gaguejo, repetição, "entendeu?", nome ou número sensível). O que está entre `[colchetes]` sai; as palavras de fora são só contexto para achar o lugar.
 - Abertura (Reels, TikTok e Shorts; a pasta `STORIES` fica fora): a primeira frase do corte fecha em até 3 s. O `cortar` mostra o tempo e avisa acima de 3 s; acima de 4 s a prévia e o `finalizar` param com `ERRO`. Os `spans` entram na ordem da lista, então a frase de abertura pode vir de um ponto mais adiante da fala. Se a frase fecha antes e a transcrição pôs vírgula, corrija a pontuação no `correcoes.json` (`[["topo", ["topo."]]]`).
+- `ini` e `fim` (opcionais, por trecho): o segundo exato da fonte em que o trecho começa ou termina, para acertar uma emenda quando sobra um resto da palavra vizinha ou o corte come o começo da palavra. Ex.: `{"a": 815.0, "de": "Toda tarefa que se repete", "ate": "delegar de verdade.", "ini": 815.12}`. Só acertam a emenda: valem até 0,6 s de distância da palavra de `de` (ou de `ate`); mais longe, o `cortar` para com `ERRO` (para mudar o trecho, mude `de`/`ate`).
 - `silencio`: pausas maiores que 0,8 s entre palavras são encurtadas para ~0,25 s por padrão; `"silencio": 0.6` aperta mais, `"silencio": false` desliga.
 - `fonte`: id da fonte, só quando o projeto tem mais de um vídeo.
 - `enquadramento` (opcional, por corte): `{"centrar": true, "folga": 1.3}` força o close centrado na cabeça e/ou mais aberto. O normal é não usar: a base confere e corrige sozinha (abaixo).
@@ -164,6 +165,16 @@ O close centraliza no rosto. Quando a pessoa fica de perfil ou de costas para a 
 Sem cabeça cortada, a base sai numa renderização só. O resultado fica em `base/<key>.json` e aparece no `estado`. A checagem é uma estimativa; a folha da base (um quadro a cada ~2,5 s) continua sendo conferida.
 
 Sala com TV ao fundo: `base --rosto-h-min 0.18 --rosto-cx-max 0.68` ignora rostos pequenos e os da direita (rostos na TV puxam o enquadramento); `folha --recorte` mostra se o que está na tela dá para ler.
+
+## Escuta das emendas (opcional)
+
+A transcrição marca o começo e o fim de cada palavra com erro de até uns 0,2 s. Numa emenda isso deixa passar um resto da palavra vizinha ("…e", "mas", o fim de um "é"), que a conferência da legenda não vê, porque a legenda está certa. Com a escuta ligada, o `finalizar` transcreve o áudio do vídeo pronto neste computador (sem custo, nada é enviado) e compara com a legenda: palavra ouvida que a legenda não tem, em cima de uma emenda, no começo ou colada no fim do vídeo, vira `PROBLEMA: escuta: …` e o corte não sai `PRONTO`. Diferença no meio de um trecho contínuo é divergência entre transcritores e não entra. O que foi ouvido fica em `_trabalho/qa/<key>-escuta.txt`.
+
+- Ligar: `"whisper"` no `config.json`, com a pasta de um modelo faster-whisper (ou o nome de um, ex. `"small"`, que é baixado no primeiro uso), e o pacote `faster-whisper` instalado no Python da ferramenta. Sem a chave, a escuta não roda e não diz nada. Medido num Mac M4 com o modelo `small`: 4 s para um corte de 24 s.
+- Consertar: `ini` ou `fim` no trecho daquela emenda (`cortes.json`), andando de 0,05 em 0,05 s, e `cortar`, `base` e `finalizar` de novo. `amarelo palavras -p P INICIO FIM` mostra os tempos das palavras em volta.
+- A palavra que o transcritor escreve para a sobra pode não ser a que foi dita (um resto de 0,1 s vira qualquer coisa), e ele às vezes ouve o que não existe. Se alguém ouviu o trecho e não há sobra, a palavra entra em `"escuta_aceita": ["mas"]` no corte, no `edicao.json`, e deixa de reprovar.
+- `AVISO: escuta: não ouvi "…"` numa emenda: confira se o corte não comeu a palavra.
+- Arquivo solto: `python3 verificar-final/escuta.py VIDEO --palavras palavras.json --modelo PASTA [--emendas 3.2,7.85]`.
 
 ## Regras que a ferramenta cobra
 
