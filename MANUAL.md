@@ -176,6 +176,17 @@ A transcrição marca o começo e o fim de cada palavra com erro de até uns 0,2
 - `AVISO: escuta: não ouvi "…"` numa emenda: confira se o corte não comeu a palavra.
 - Arquivo solto: `python3 verificar-final/escuta.py VIDEO --palavras palavras.json --modelo PASTA [--emendas 3.2,7.85]`.
 
+## Rosto da abertura (opcional)
+
+Um corte pode abrir com outra pessoa na tela: a pergunta de quem entrevista antes da resposta, ou o enquadramento preso no rosto de quem ouve. Com esta conferência ligada, o `finalizar` lê os rostos do vídeo pronto neste computador (sem custo, nada é enviado), acha o que mais aparece no corte e confere se é ele que está na tela nos primeiros 3 s: outro rosto por 1 s ou mais vira `PROBLEMA: abertura com outra pessoa: …` e o corte não sai `PRONTO`. Não usa foto nem nome de ninguém e não guarda nada sobre os rostos.
+
+- Ligar: `"sface"` no `config.json`, com o caminho do modelo de reconhecimento `face_recognition_sface_2021dec.onnx` (38,7 MB, licença Apache 2.0), baixado do [OpenCV Zoo](https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface). O detector de rostos é o que já vem com a ferramenta. Sem a chave, a conferência não roda e não diz nada. Medido num Mac M4: 26 cortes em 105 s (4 s por corte).
+- Consertar: se quem abre é outra pessoa falando, comece o corte pela fala da pessoa principal (`cortes.json`); se a fala é da pessoa principal e o enquadramento escolheu o rosto errado, refaça a base com `amarelo base -p P <key> --refazer` e `--rosto-cx-min`, `--rosto-cx-max` ou `--rosto-h-min` (o filtro fica gravado no projeto e vale para as bases refeitas dali em diante; `--sem-filtro-rosto` tira).
+- Abrir com outra pessoa de propósito (a pergunta que arma a resposta): `"abre_com_outra_pessoa": true` no corte, no `edicao.json`, e esse corte não é conferido.
+- Limites: a conferência só compara rostos, não sabe quem está falando. A comparação é com quem mais aparece no corte, então o corte que mostra a pessoa errada do começo ao fim passa. Rosto pequeno (plateia), borrado (transição) ou de costas não entra na conta, e B-roll fica fora. Quando nenhum rosto domina o corte (duas pessoas se alternando, palestra com a pessoa de costas), sai só `AVISO: abertura: …`, para conferir na folha.
+- Limiar medido em 26 cortes reais (3.660 quadros com rosto): contra o rosto que mais aparece, 96% dos quadros deram semelhança de 0,52 ou mais e 3,6% deram menos de 0,30; só 5 ficaram entre 0,30 e 0,45. O limite entre a mesma pessoa e outra é 0,363, o publicado para o modelo.
+- Arquivo solto: `python3 verificar-final/rosto.py VIDEO --modelo face_recognition_sface_2021dec.onnx`.
+
 ## Regras que a ferramenta cobra
 
 - Toda palavra falada aparece na tela na hora em que é dita. `finalizar` só diz PRONTO com **faltando 0, atrasadas 0, fora da área segura 0**.

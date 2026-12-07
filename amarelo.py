@@ -1891,6 +1891,30 @@ def ouvir_final(pr, key, arq, pk, pausas=(), aceitas=()):
     return ['escuta: ' + x for x in j.get('problemas', [])], ['escuta: ' + x for x in j.get('avisos', [])]
 
 
+def rosto_da_abertura(arq, sem_rosto=(), aceita=False):
+    """Rosto da abertura (verificar-final/rosto.py): confere se quem está na tela nos primeiros 3 s do vídeo final é
+    quem mais aparece no corte, com o modelo de reconhecimento do config ("sface": o arquivo
+    face_recognition_sface_2021dec.onnx, do OpenCV Zoo). Devolve (problemas, avisos): problema = outro rosto na tela por
+    1 s ou mais dentro da abertura. É opcional: sem "sface" no config não roda e não diz nada; com ele e sem conseguir
+    conferir, segue com um aviso. Os trechos sem_rosto (B-roll) ficam fora. aceita: o corte abre com outra pessoa de
+    propósito ("abre_com_outra_pessoa" no edicao.json) e não é conferido."""
+    script = Path(__file__).resolve().parent / 'verificar-final' / 'rosto.py'
+    modelo = CFG.get('sface')
+    if aceita or not modelo or not script.is_file():
+        return [], []
+    cmd = [python_base(), '-I', str(script), '--json', '--modelo', str(Path(str(modelo)).expanduser()), '--ffmpeg', exe('ffmpeg')]
+    if sem_rosto:
+        cmd += ['--ignorar', ','.join('%.2f-%.2f' % (a, b) for a, b in sem_rosto)]
+    r = run(cmd + [arq], check=False)
+    try:
+        j = json.loads(r.stdout.strip().split('\n')[-1])
+    except (ValueError, IndexError):
+        return [], ['a conferência do rosto da abertura não rodou: %s' % (r.stderr or r.stdout)[-200:].strip()]
+    if j.get('nao_conferido'):
+        return [], ['rosto da abertura não conferido: %s' % j['nao_conferido']]
+    return j.get('problemas', []), j.get('avisos', [])
+
+
 def folha_final(pr, key, arq, dur):
     n = 18
     saida = pr.T / 'qa' / (key + '-final.jpg')
@@ -1962,10 +1986,12 @@ def cmd_finalizar(a):
             print('   versão anterior guardada: %s' % g)
         qa = re.search(r'QA .*?: (\d+) quadros, (\d+) palavras, faltando (\d+), atrasadas (\d+), fora da área segura (\d+)', out)
         detalhes = [l.strip() for l in out.split('\n') if re.match(r'^\s*(FALTA|ATRASO|FORA DA ÁREA SEGURA)', l) or 'AVISO' in l or 'não bate' in l]
-        dur, resumo, problemas = conferir(plano['out'], [(p['t0'], p['t1']) for p in plano.get('pics', []) if p.get('kind') == 'broll'],
-                                          plano.get('vidY', 0))
-        pe, ae = ouvir_final(pr, key, plano['out'], pr.pick(key), plano.get('pauses', []), edicoes(pr)[key].get('escuta_aceita', []))
-        problemas += pe
+        sem_rosto = [(p['t0'], p['t1']) for p in plano.get('pics', []) if p.get('kind') == 'broll']
+        dur, resumo, problemas = conferir(plano['out'], sem_rosto, plano.get('vidY', 0))
+        ed = edicoes(pr)[key]
+        pe, ae = ouvir_final(pr, key, plano['out'], pr.pick(key), plano.get('pauses', []), ed.get('escuta_aceita', []))
+        pf, af = rosto_da_abertura(plano['out'], sem_rosto, ed.get('abre_com_outra_pessoa'))
+        problemas += pe + pf
         if not qa:
             problemas.append('a checagem quadro a quadro não rodou')
         elif any(int(x) for x in qa.groups()[2:]):
@@ -1984,7 +2010,7 @@ def cmd_finalizar(a):
         print('   render em %.0f s (%.1fx o tempo do vídeo), %d Chromes' % (seg, seg / max(dur, 0.1), a.workers))
         for p in problemas:
             print('   PROBLEMA: %s' % p)
-        for x in ae:
+        for x in ae + af:
             print('   AVISO: %s' % x)
         for d in detalhes[:25]:
             if 'AVISO' not in d and 'não bate' not in d:

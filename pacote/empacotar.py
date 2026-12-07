@@ -31,6 +31,7 @@ ARQUIVOS = {
     'amarelo.py': 'app/amarelo.py',
     'verificar-final/verificar_final.py': 'app/verificar-final/verificar_final.py',
     'verificar-final/escuta.py': 'app/verificar-final/escuta.py',
+    'verificar-final/rosto.py': 'app/verificar-final/rosto.py',
     'MANUAL.md': 'app/MANUAL.md',
     'agente/editor-amarelo.md': 'app/agente/editor-amarelo.md',
     'hooks/sem-revisar-ao-parar.py': 'app/hooks/sem-revisar-ao-parar.py',
