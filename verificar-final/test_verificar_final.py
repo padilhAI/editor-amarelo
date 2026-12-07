@@ -59,6 +59,13 @@ class TestVerificador(unittest.TestCase):
         arq = self.gerar('barras', 'scale=1080:1500,pad=1080:1920:0:210:black')
         self.assertIn('barras pretas', self.problemas(arq))
 
+    def test_tarja_do_formato_com_titulo(self):
+        arq = self.gerar('tarja', 'scale=1080:1670,pad=1080:1920:0:250:black')
+        self.assertIn('barras pretas (topo)', self.problemas(arq))
+        self.assertEqual(vf.verificar(arq, topo_livre=250)['problemas'], [])
+        maior = self.gerar('tarja-maior', 'scale=1080:1520,pad=1080:1920:0:400:black')
+        self.assertIn('barras pretas (topo)', ' | '.join(vf.verificar(maior, topo_livre=250)['problemas']))
+
     @unittest.skipIf(SEM_NUMPY, SEM_NUMPY)
     def test_tremor(self):
         arq = self.gerar('tremido', 'crop=1040:1850:20+8*sin(n*2.3)+6*sin(n*5.1):35+8*cos(n*1.7)+6*sin(n*4.3),scale=1080:1920')
