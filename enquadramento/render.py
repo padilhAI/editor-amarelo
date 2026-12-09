@@ -213,17 +213,24 @@ def layout_graph(plan, video, out_w, out_h, scale_flags, pos_x):
     return parts
 
 
-def timeline_parts(clip):
-    """Filtros que montam a linha de tempo do corte: cada trecho com o tempo zerado, o áudio com a duração exata do
-    trecho e o concat."""
-    parts, joins = [], ''
+def timeline_parts(clip, fps):
+    """Filtros que montam a linha de tempo do corte no relógio da fala: o áudio de cada trecho com a duração exata e a
+    imagem com o número de quadros contado sobre o tempo total da fala (round(fim·fps) − round(início·fps)), sem
+    arredondar trecho a trecho. Assim o quadro n mostra a fala do instante n/fps com erro de até um quadro, em qualquer
+    ponto do corte. Imagem e som são unidos em separado: num concat único cada trecho dura o mais longo dos dois e a
+    imagem atrasava até um quadro por emenda (09/12/2026: +0,6 s no fim de um corte de 33 trechos)."""
+    parts, vjoins, ajoins, falado = [], '', '', 0.0
     for i, span in enumerate(clip['spans']):
         d = span['end'] - span['start']
-        parts.append(f'[{i}:v:0]setpts=PTS-STARTPTS[v{i}]')
+        n = max(1, round((falado + d) * fps) - round(falado * fps))
+        falado += d
+        parts.append(f'[{i}:v:0]setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop={n},trim=end_frame={n},setpts=PTS-STARTPTS[v{i}]')
         parts.append(f'[{i}:a:0]aresample=48000,apad=whole_dur={d:.4f},atrim=0:{d:.4f},asetpts=PTS-STARTPTS,'
                      f'afade=t=in:d=0.012,afade=t=out:st={max(0, d - .012):.4f}:d=0.012[a{i}]')
-        joins += f'[v{i}][a{i}]'
-    parts.append(f'{joins}concat=n={len(clip["spans"])}:v=1:a=1[cv][ca]')
+        vjoins += f'[v{i}]'
+        ajoins += f'[a{i}]'
+    parts.append(f'{vjoins}concat=n={len(clip["spans"])}:v=1:a=0[cv]')
+    parts.append(f'{ajoins}concat=n={len(clip["spans"])}:v=0:a=1[ca]')
     return parts
 
 
@@ -267,7 +274,7 @@ def _render_base(source, video, clip, target, work):
     plan = reframe.plan(FFMPEG, str(source), video, clip, 'focus', tight=True)
     if plan:
         plan = close_plan(plan, shot_beats(clip['words']), soft_beats(clip['words']))
-    parts = timeline_parts(clip)
+    parts = timeline_parts(clip, video['fps'])
     fps_text = f'{min(60, video["fps"]):.5f}'.rstrip('0').rstrip('.')
     work.mkdir(parents=True, exist_ok=True)
     if plan:
