@@ -1437,6 +1437,23 @@ def edicoes(pr):
     return {e['key']: e for e in jload(f)}
 
 
+FOTOS = {'.jpg', '.jpeg', '.png', '.webp', '.bmp', '.tif', '.tiff'}
+
+
+def broll_extracao(arq, de, dur, foto=False, tela='cheia', cx=None, cy=None):
+    """Entrada do ffmpeg e filtro com que o motor tira os quadros do B-roll. Foto ou vídeo de qualquer proporção
+    COBRE a área dele (1080x1920 na tela cheia, 1080x960 na metade de baixo da tela dividida): amplia até
+    preencher e recorta o que sobra, sem barra, fundo ou caixa menor (09/12/2026: fotos em tela dividida saíram numa
+    caixa menor). cx/cy (0 a 1) escolhem o que fica no recorte; o padrão é o centro, um pouco acima para cabeças."""
+    w, h = (1080, 960) if tela == 'dividida' else (1080, 1920)
+    cx = .5 if cx is None else min(1.0, max(0.0, float(cx)))
+    cy = .4 if cy is None else min(1.0, max(0.0, float(cy)))
+    vf = ('scale=%d:%d:force_original_aspect_ratio=increase:flags=lanczos,crop=%d:%d:(iw-%d)*%s:(ih-%d)*%s,setsar=1'
+          % (w, h, w, h, w, cx, h, cy))
+    entrada = (['-loop', '1', '-t', '%.3f' % dur] if foto else ['-ss', '%.3f' % de, '-t', '%.3f' % dur]) + ['-i', str(arq)]
+    return {'entrada': entrada, 'vf': vf}
+
+
 def montar_plano(pr, ed, pk):
     """Devolve (plano, erros, avisos, tempos_de_previa). Reproduz o alinhamento do motor para acusar texto que não bate."""
     erros, avisos, marcas = [], [], []
@@ -1604,10 +1621,15 @@ def montar_plano(pr, ed, pk):
     fonte_video = fonte_info.get('sdr') if fonte_info.get('sdr') and Path(fonte_info['sdr']).is_file() else fonte_info.get('source')
     faixas_br = []
     for n, br in enumerate(ed.get('brolls', []) if lar else []):
+        foto = bool(br.get('arquivo')) and Path(str(br['arquivo'])).suffix.lower() in FOTOS
         try:
-            t, ate, de = float(br['t']), float(br['ate']), float(br['de'])
+            t, ate, de = float(br['t']), float(br['ate']), float(br.get('de', 0) if foto else br['de'])
         except (KeyError, TypeError, ValueError):
             erros.append('B-roll %d: use {"t": início no corte, "ate": fim no corte, "de": segundo do vídeo de onde vem a imagem}' % (n + 1))
+            continue
+        tela = br.get('tela', 'cheia')
+        if tela not in ('cheia', 'dividida'):
+            erros.append('B-roll %.1f s: "tela" é "cheia" (padrão) ou "dividida" (quem fala em cima, a imagem embaixo)' % t)
             continue
         arq = None
         if br.get('arquivo'):
@@ -1638,10 +1660,9 @@ def montar_plano(pr, ed, pk):
             avisos.append('B-roll %.1f–%.1f s encosta num cartão; o cartão cobre a imagem e o B-roll some' % (t, ate))
         faixas_br.append((t, ate))
         bid = 'b%d' % (n + 1)
-        brolls[bid] = {'src': round(de, 3), 'dur': round(ate - t + 0.1, 3), 'file': str(arq)}
-        if br.get('cx') is not None:
-            brolls[bid]['cx'] = float(br['cx'])
-        pics.append({'t0': t, 't1': ate, 'kind': 'broll', 'id': bid})
+        brolls[bid] = dict({'src': round(de, 3), 'dur': round(ate - t + 0.1, 3), 'file': str(arq)},
+                           **broll_extracao(arq, de, ate - t + 0.1, foto, tela, br.get('cx'), br.get('cy')))
+        pics.append(dict({'t0': t, 't1': ate, 'kind': 'broll', 'id': bid}, **({'tela': tela} if tela == 'dividida' else {})))
         if br.get('clarao'):
             fx.append({'t': t, 'kind': 'paper'})
         marcas.append((round((t + ate) / 2, 2), 'broll'))
@@ -1858,6 +1879,23 @@ def sincronia_final(arq, base, pausas=()):
     return j.get('problemas', []), j.get('avisos', [])
 
 
+def broll_cobre_final(arq, pics):
+    """B-roll cobrindo a área dele no vídeo final (verificar-final/broll_cobre.py): reprova faixa lisa (barra, fundo
+    aparecendo, caixa menor) na tela cheia ou na metade de baixo da tela dividida. Sem B-roll, não roda."""
+    trechos = [(p['t0'], p['t1'], p.get('tela', 'cheia')) for p in pics if p.get('kind') == 'broll']
+    script = Path(__file__).resolve().parent / 'verificar-final' / 'broll_cobre.py'
+    if not trechos:
+        return [], []
+    if not script.is_file():
+        return [], ['B-roll não conferido (falta verificar-final/broll_cobre.py)']
+    r = run([python_base(), '-I', str(script), '--json', '--trechos', ','.join('%.2f-%.2f:%s' % x for x in trechos), arq], check=False)
+    try:
+        j = json.loads(r.stdout.strip().split('\n')[-1])
+    except (ValueError, IndexError):
+        return [], ['a checagem do B-roll não rodou: %s' % (r.stderr or r.stdout)[-300:].strip()]
+    return j.get('problemas', []), j.get('avisos', [])
+
+
 def emendas_do_corte(pk, pausas=()):
     """Instantes do vídeo final em que dois pedaços da fonte se juntam (trecho tirado, silêncio encurtado, troca de trecho)."""
     out, acc = [], 0.0
@@ -2008,8 +2046,9 @@ def cmd_finalizar(a):
         pe, ae = ouvir_final(pr, key, plano['out'], pr.pick(key), plano.get('pauses', []), ed.get('escuta_aceita', []))
         pf, af = rosto_da_abertura(plano['out'], sem_rosto, ed.get('abre_com_outra_pessoa'))
         ps, as_ = sincronia_final(plano['out'], plano['base'], plano.get('pauses', []))
-        problemas += pe + pf + ps
-        af = af + as_
+        pb, ab = broll_cobre_final(plano['out'], plano.get('pics', []))
+        problemas += pe + pf + ps + pb
+        af = af + as_ + ab
         if not qa:
             problemas.append('a checagem quadro a quadro não rodou')
         elif any(int(x) for x in qa.groups()[2:]):
@@ -2396,10 +2435,13 @@ def teste_completo(manter=False, estilo='amarelo'):
         broll = d / 'broll-teste.mp4'
         run(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'mandelbrot=s=1280x720:r=30', '-t', '3',
              '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', broll])
+        foto = d / 'foto-teste.png'   # foto em pé na tela dividida: tem de cobrir a metade de baixo
+        run(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'mandelbrot=s=600x1200', '-frames:v', '1', foto])
         ed = {'blocos': [{'t': 0.0, 'cima': 'Este é um', 'grande': 'Teste'},
                          {'t': 2.0, 'cima': 'do Editor', 'grande': 'Amarelo.', 'check': True}],
               'cartoes': [{'t': 3.6, 'antes': ['Tudo certo'], 'grande': 'por aqui.'}],
-              'brolls': [{'t': 1.0, 'ate': 2.0, 'de': 0.5, 'arquivo': str(broll), 'clarao': True}]}
+              'brolls': [{'t': 1.0, 'ate': 2.0, 'de': 0.5, 'arquivo': str(broll), 'clarao': True},
+                         {'t': 2.2, 'ate': 3.0, 'arquivo': str(foto), 'tela': 'dividida'}]}
     else:
         ed = {'blocos': [{'t': 0.0, 'cima': 'Este é um', 'grande': 'Teste', 'tipo': 'serifa'},
                          {'t': 2.0, 'cima': 'do Editor', 'grande': 'Amarelo.', 'tipo': 'larga'}],

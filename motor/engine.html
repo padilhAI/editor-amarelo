@@ -10,6 +10,10 @@ html,body{margin:0;padding:0;background:#000}
 #vid{object-fit:cover;transform-origin:50% 40%}
 #card{display:none}
 #pipwrap{display:none;background:#000}
+#splitwrap{display:none;background:#000}
+#splittop{position:absolute;left:0;top:0;width:1080px;height:960px;object-fit:cover;object-position:50% 35%}
+#splitbot{position:absolute;left:0;top:960px;width:1080px;height:960px;object-fit:cover}
+#splitline{position:absolute;left:0;top:956px;width:1080px;height:8px;background:#ff8c1a}
 #pipbox{position:absolute;left:100px;top:520px;width:880px;height:880px;border-radius:40px;overflow:hidden;box-shadow:0 30px 80px rgba(0,0,0,.6)}
 #pipimg{width:100%;height:100%;object-fit:cover;object-position:50% 30%}
 #vign{background:radial-gradient(ellipse 80% 70% at 50% 45%,rgba(0,0,0,0) 55%,rgba(0,0,0,.42) 100%);pointer-events:none}
@@ -43,6 +47,7 @@ html,body{margin:0;padding:0;background:#000}
 <body><div id="stage">
   <img id="vid" class="full">
   <div id="pipwrap" class="full"><div id="pipbox"><img id="pipimg"></div></div>
+  <div id="splitwrap" class="full"><img id="splittop"><img id="splitbot"><div id="splitline"></div></div>
   <div id="card" class="full"><div id="ctext"></div></div>
   <div id="vign" class="full"></div>
   <div id="locks" class="full" style="pointer-events:none"></div>
@@ -324,7 +329,8 @@ window.renderFrame=async function(t){
   for(const p of P.pauses||[]){ if(t>=p.at&&t<p.at+p.dur) black=true; else if(t>=p.at+p.dur) bt-=p.dur; }
   const vid=document.getElementById('vid'), card=document.getElementById('card'), pip=document.getElementById('pipwrap');
   let pic=null; for(const s of P.pics||[]) if(t>=s.t0&&t<s.t1) pic=s;
-  card.style.display='none'; pip.style.display='none'; vid.style.display='block';
+  const split=document.getElementById('splitwrap');
+  card.style.display='none'; pip.style.display='none'; split.style.display='none'; vid.style.display='block';
   const pull=pullAt(t); const vf=drawFx(t);
   let filt=P.style==='dourado'?'contrast(1.06) saturate(1.04) sepia(.06)':'contrast(1.07) saturate(1.05)';
   if(black){ vid.style.display='none'; }
@@ -338,6 +344,12 @@ window.renderFrame=async function(t){
     const box=document.getElementById('pipbox'); box.style.transform=`scale(${(0.86+0.14*ki).toFixed(3)})`;
     img.style.filter=`grayscale(${ki.toFixed(2)}) contrast(1.12) brightness(${(1+1.2*(1-ki)).toFixed(2)}) blur(${(14*(1-ki)+14*(1-ko)).toFixed(1)}px)`;
     box.style.boxShadow=`0 30px 80px rgba(0,0,0,.6), 0 0 ${Math.round(120*(1-ki))}px rgba(255,240,200,${(0.8*(1-ki)).toFixed(2)})`;
+  }
+  else if(pic&&pic.kind==='broll'&&pic.tela==='dividida'){ // quem fala em cima, a imagem cobrindo a metade de baixo
+    vid.style.display='none'; split.style.display='block';
+    const b=P.brolls[pic.id], nb=Math.min(b.n,Math.max(1,Math.round((t-pic.t0)*fps)+1)), n=Math.min(P.nbase,Math.max(1,Math.round(bt*fps)+1));
+    await setImg(document.getElementById('splittop'),P.basePat.replace('%05d',String(n).padStart(5,'0')));
+    await setImg(document.getElementById('splitbot'),b.pat.replace('%05d',String(nb).padStart(5,'0')));
   }
   else {
     let url;
