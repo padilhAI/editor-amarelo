@@ -116,7 +116,7 @@ O estilo vem de `iniciar --estilo laranja` ou do campo `"estilo": "laranja"` do 
 
 - `blocos`: sempre a palavra larga, em laranja (`"branca": true` para branca). Três linhas: `cima` (fina, à esquerda), `grande`, `baixo` (fina, à direita). `"check": true` põe o check laranja no canto da palavra (use na conclusão ou no resultado, não em todo bloco). A serifa não existe no laranja.
 - `cartoes`: fundo marrom. `antes` = rótulos brancos, um por vez; `grande` = a palavra laranja; `depois` = rótulo que fica embaixo dela. Também vale `palavras`. `digitado` não existe no laranja. A onda circular antes de cada cartão é automática.
-- `brolls`: imagem cobrindo a fala, com a legenda por cima. `t` e `ate` no tempo do corte (0,6 a 4 s; a referência usa 1 a 3); `de` = segundo do vídeo de onde vem a imagem: da própria gravação (sem `arquivo`) ou de um vídeo da pasta de B-roll (`arquivo`, relativo à pasta). `"clarao": true` abre com o clarão de papel. `"cx"` (0 a 1) escolhe a parte de um vídeo horizontal (0,5 = centro). O LUT do perfil vale também no B-roll.
+- `brolls`: imagem cobrindo a fala, com a legenda por cima. `t` e `ate` no tempo do corte (0,6 a 4 s; a referência usa 1 a 3); `de` = segundo do vídeo de onde vem a imagem: da própria gravação (sem `arquivo`) ou de um vídeo da pasta de B-roll (`arquivo`, relativo à pasta). `"clarao": true` abre com o clarão de papel. Foto (`.jpg`, `.png`, `.webp`) vai em `arquivo`, sem `de`. Foto ou vídeo de qualquer proporção cobre a área inteira (o motor amplia e recorta; nada de barra ou caixa menor); `"cx"` e `"cy"` (0 a 1) escolhem a parte que fica (padrão 0,5 e 0,4). `"tela": "dividida"` põe quem fala em cima e a imagem na metade de baixo. O LUT do perfil vale também no B-roll.
 - `pausas` não existem no laranja (a pausa preta é do amarelo).
 - B-roll da própria gravação só onde não aparece o rosto falando: senão a boca não bate com a voz.
 
@@ -151,6 +151,7 @@ Um perfil é um arquivo `NOME.json` na pasta `perfis` da pasta do usuário (`~/.
 - `regras`: o `iniciar` mostra ao agente como regras do dono do vídeo (o que aceita e recusa em corte, título e tom).
 - `correcoes`: palavras que a transcrição erra sempre, no formato `["como vem", ["como", "deve", "ficar"]]`.
 - `titulo_fixo` e `legenda`: o formato com título e a legenda grossa como padrão da pessoa (veja "Formato com título").
+- `destaque`: cor da identidade da pessoa (`"#ff8c1a"`). Pinta cartões, linha da tela dividida, moldura do título e faixa do convite; blocos e legendas ficam na cor do estilo.
 
 Os perfis, os aprendizados (`aprendizados.md`) e a chave da transcrição ficam na pasta do usuário e continuam lá quando a ferramenta é atualizada.
 

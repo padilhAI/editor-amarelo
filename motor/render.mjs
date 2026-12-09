@@ -182,7 +182,7 @@ const shiftLock = L => ({ ...L, t0: shift(L.t0), t1: shift(L.t1), tb: L.tb != nu
 const shiftCard = C => ({ ...C, t0: shift(C.t0), t1: shift(C.t1), states: C.states.map(s => ({ ...s, t: shift(s.t), lines: s.lines.map(l => ({ ...l })) })) });
 
 const page_plan = {
-  style: plan.style, fps, nbase, basePat: pathToFileURL(path.join(work, 'base')).href + '/%05d.jpg',
+  style: plan.style, destaque: plan.destaque, fps, nbase, basePat: pathToFileURL(path.join(work, 'base')).href + '/%05d.jpg',
   brolls, pics, cuts, zooms,
   pauses: pauses.map(p => ({ at: shift(p.at) - p.dur, dur: p.dur })),
   caps: buildCaps(), locks: LOCKS.map(shiftLock), cards: CARDS.map(shiftCard),

@@ -1690,6 +1690,12 @@ def montar_plano(pr, ed, pk):
              'audioFonte': str(pr.T / ('audio-fonte-%s.wav' % fid)), 'qaDir': str(pr.T / 'qa'), 'lufs': LUFS_ALVO}
     if brolls:
         plano['brolls'], plano['pics'] = brolls, pics
+    destaque = pr.perfil.get('destaque')
+    if destaque:   # cor da identidade de quem fala (perfil): cartões, linha da tela dividida, título e convite
+        if re.fullmatch(r'#[0-9a-fA-F]{6}', str(destaque)):
+            plano['destaque'] = str(destaque).lower()
+        else:
+            avisos.append('perfil: "destaque" precisa ser uma cor como "#ff8c1a"; segue com a cor do estilo')
     pasta_sfx, tabela_sfx = sfx()
     if pasta_sfx:
         plano['sfxDir'] = pasta_sfx
