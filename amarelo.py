@@ -1842,6 +1842,22 @@ def verificar_final(arq, sem_rosto=(), topo_livre=0):
     return j.get('problemas', []), j.get('avisos', [])
 
 
+def sincronia_final(arq, base, pausas=()):
+    """Voz em dia com a boca (verificar-final/sincronia.py): mede, em vários pontos, de que instante da base vêm
+    o áudio e a imagem do final; reprova se diferirem mais de ~1,5 quadro. Pega a voz remontada que escorrega
+    em relação à imagem (09/12/2026: +460 ms aos 90 s). Sem o script ou sem a base, segue com aviso."""
+    script = Path(__file__).resolve().parent / 'verificar-final' / 'sincronia.py'
+    if not script.is_file() or not Path(base).is_file():
+        return [], ['sincronia de áudio e imagem não conferida (falta o verificador ou a base)']
+    extra = ['--pausas', ','.join('%.4f:%.4f' % (p['at'], p['dur']) for p in pausas)] if pausas else []
+    r = run([python_base(), '-I', str(script), '--json'] + extra + [arq, str(base)], check=False)
+    try:
+        j = json.loads(r.stdout.strip().split('\n')[-1])
+    except (ValueError, IndexError):
+        return [], ['a checagem de sincronia não rodou: %s' % (r.stderr or r.stdout)[-300:].strip()]
+    return j.get('problemas', []), j.get('avisos', [])
+
+
 def emendas_do_corte(pk, pausas=()):
     """Instantes do vídeo final em que dois pedaços da fonte se juntam (trecho tirado, silêncio encurtado, troca de trecho)."""
     out, acc = [], 0.0
@@ -1991,7 +2007,9 @@ def cmd_finalizar(a):
         ed = edicoes(pr)[key]
         pe, ae = ouvir_final(pr, key, plano['out'], pr.pick(key), plano.get('pauses', []), ed.get('escuta_aceita', []))
         pf, af = rosto_da_abertura(plano['out'], sem_rosto, ed.get('abre_com_outra_pessoa'))
-        problemas += pe + pf
+        ps, as_ = sincronia_final(plano['out'], plano['base'], plano.get('pauses', []))
+        problemas += pe + pf + ps
+        af = af + as_
         if not qa:
             problemas.append('a checagem quadro a quadro não rodou')
         elif any(int(x) for x in qa.groups()[2:]):
