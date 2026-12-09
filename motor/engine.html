@@ -187,8 +187,14 @@ function drawLock(o,t){
 }
 
 // ---------- cards ----------
+// 09/12/2026: "destaque" no plano (cor da identidade, vem do perfil) pinta cartões, linha da tela dividida, moldura do
+// título e convite. Blocos e legendas ficam na cor do estilo.
+function hexRgb(h){const n=parseInt(h.slice(1),16);return [n>>16&255,n>>8&255,n&255];}
+function tom(h,f){const m=x=>Math.round(f>1?x+(255-x)*(f-1):x*f);return 'rgb('+hexRgb(h).map(m).join(',')+')';}
+function destaqueLook(){const h=S.plan.destaque; if(!h) return null; const [r,g,b]=hexRgb(h);
+  return {accent:`linear-gradient(180deg,${tom(h,1.45)} 0%,${h} 45%,${tom(h,0.9)} 100%)`, glow:`rgba(${r},${g},${b},.5)`};}
 function cardLineStyle(el,cls){
-  const look=LOOK[S.plan.style];
+  const dl=destaqueLook(), look=dl||LOOK[S.plan.style];
   const base={display:'block',whiteSpace:'nowrap',textAlign:'center'};
   Object.assign(el.style,base);
   if(cls==='big'){ // palavra grande na cor de destaque
@@ -198,7 +204,7 @@ function cardLineStyle(el,cls){
     Object.assign(el.style,{fontFamily:'Mont',fontWeight:300,fontSize:'84px',letterSpacing:'-0.06em',color:'#fff',lineHeight:'0.95',textTransform:'uppercase'});
   } else if(cls==='small'){
     Object.assign(el.style,{fontFamily:'Mont',fontWeight:800,fontSize:'56px',letterSpacing:'-0.05em',lineHeight:'1',textTransform:'uppercase',marginTop:'-6px'});
-    gradText(el,S.plan.style==='amarelo'?{accent:'linear-gradient(180deg,#ffcf3a 0%,#f5b20a 55%,#e39400 100%)'}:look); el.dataset.glow=`drop-shadow(0 0 12px ${look.glow})`;
+    gradText(el,S.plan.style==='amarelo'&&!dl?{accent:'linear-gradient(180deg,#ffcf3a 0%,#f5b20a 55%,#e39400 100%)'}:look); el.dataset.glow=`drop-shadow(0 0 12px ${look.glow})`;
   } else if(cls==='label'){
     Object.assign(el.style,{fontFamily:'Mont',fontWeight:800,fontSize:'54px',letterSpacing:'-0.05em',color:'#fff',textTransform:'uppercase'});
   } else if(cls==='gq'){ // pergunta dourada empilhada
@@ -231,7 +237,7 @@ function drawCard(C,t){
     if(st) for(const ln of st.lines){
       if(ln.cls==='check'){const c=document.createElement('div');c.className='check';c.innerHTML=CHECK_SVG;c.style.position='relative';c.dataset.check=1;c._ln=ln;box.appendChild(c);continue;}
       const el=document.createElement('div'); cardLineStyle(el,ln.cls);
-      if(ln.typed){el._chars=splitChars(el,ln.cls==='gq'?ln.text:ln.text.toUpperCase()); if(el.dataset.glow) el._chars.forEach(c=>{gradText(c,{accent:el.style.backgroundImage||LOOK[S.plan.style].accent});});}
+      if(ln.typed){el._chars=splitChars(el,ln.cls==='gq'?ln.text:ln.text.toUpperCase()); if(el.dataset.glow) el._chars.forEach(c=>{gradText(c,{accent:el.style.backgroundImage||(destaqueLook()||LOOK[S.plan.style]).accent});});}
       else el.textContent=ln.text;
       el._ln=ln; box.appendChild(el);
       if(ln.cls==='big') fit(el,900,135);
@@ -302,6 +308,9 @@ function setImg(img,url){return new Promise(res=>{ if(img.dataset.u===url) retur
 
 window.setup=async function(plan){
   S.plan=plan; makeNoise();
+  if(plan.destaque){ const h=plan.destaque, st=document.createElement('style');
+    st.textContent=`#splitline{background:${h}}#titulo .tbox,#titulo.amarelo .tbox{border-color:${h}}#titulo .tl.acc,#titulo.amarelo .tl.acc{color:${h}}#cta .cbox,#cta.amarelo .cbox{background:${h}}`;
+    document.head.appendChild(st); }
   await document.fonts.load('900 100px Mont'); await document.fonts.load('300 100px Mont'); await document.fonts.load('700 100px Mont');
   await document.fonts.load('italic 700 100px Play'); await document.fonts.load('600 100px Corm'); await document.fonts.load('500 100px Corm');
   await document.fonts.ready;
