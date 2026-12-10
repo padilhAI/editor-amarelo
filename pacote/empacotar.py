@@ -33,6 +33,8 @@ ARQUIVOS = {
     'verificar-final/escuta.py': 'app/verificar-final/escuta.py',
     'verificar-final/rosto.py': 'app/verificar-final/rosto.py',
     'verificar-final/nitidez.py': 'app/verificar-final/nitidez.py',
+    'verificar-final/sincronia.py': 'app/verificar-final/sincronia.py',
+    'verificar-final/broll_cobre.py': 'app/verificar-final/broll_cobre.py',
     'MANUAL.md': 'app/MANUAL.md',
     'agente/editor-amarelo.md': 'app/agente/editor-amarelo.md',
     'hooks/sem-revisar-ao-parar.py': 'app/hooks/sem-revisar-ao-parar.py',
