@@ -960,6 +960,37 @@ def imprimir_falas(pk, por_palavra=False):
         print('%7.2f | %s' % (linha[0][0], ' '.join(x[1] for x in linha)))
 
 
+def nitidez_da_fonte(pr, pk):
+    """Desfoque da gravação nos trechos do corte (verificar-final/nitidez.py, no Python da base): a câmera que perde o
+    foco no meio da fala. Mede a fonte, não o vídeo pronto, para avisar antes da base e do render. Devolve (avisos,
+    resumo): um aviso por desfoque de 0,3 s ou mais, com o tempo no corte e na fonte e como resolver. Guarda a medida
+    de cada quadro em _trabalho/nitidez/, e rodar o "cortar" de novo só mede o trecho que mudou."""
+    script = TK / 'verificar-final' / 'nitidez.py'
+    fonte = (pr.pj['fontes'].get(pk['fonte']) or {}).get('source')
+    if not script.is_file() or not fonte:
+        return ['nitidez da fonte não conferida (falta verificar-final/nitidez.py ou a fonte do corte)'], ''
+    r = run([python_base(), '-I', str(script), '--json', '--ffmpeg', exe('ffmpeg'), '--cache',
+             str(pr.T / 'nitidez' / (pk['fonte'] + '.json')),
+             '--trechos', ','.join('%.3f-%.3f' % (s['start'], s['end']) for s in pk['spans']), fonte], check=False)
+    try:
+        j = json.loads(r.stdout.strip().split('\n')[-1])
+    except (ValueError, IndexError):
+        return ['a conferência da nitidez da fonte não rodou: %s' % (r.stderr or r.stdout)[-200:].strip()], ''
+    if j.get('nao_conferido'):
+        return ['nitidez da fonte não conferida: %s' % j['nao_conferido']], ''
+    avisos = []
+    for d in j.get('desfoques', []):
+        fonte_txt = ' e '.join('%.2f–%.2f s' % tuple(x) for x in d['fonte'])
+        toda = ' e '.join('%.2f–%.2f s' % tuple(x) for x in d['toda'])
+        avisos.append('DESFOQUE na fonte: %.2f–%.2f s do corte (fonte %s; nitidez cai a %d%% da mediana do corte)%s. '
+                      'Corte em volta (no cortes.json, tire esse pedaço ou comece/termine o trecho fora dele) ou cubra '
+                      'esse tempo com um cartão no edicao.json; zoom não esconde desfoque.'
+                      % (d['corte'][0], d['corte'][1], fonte_txt, round(100 * d['razao']),
+                         '; na gravação, o desfoque ocupa %s' % toda if toda != fonte_txt else ''))
+    return avisos, 'nitidez da fonte: %s (%s, %d amostras)' % ('%d desfoque(s)' % len(avisos) if avisos else 'sem desfoque',
+                                                               j.get('regiao', '?'), j.get('amostras', 0))
+
+
 def cmd_cortar(a):
     pr = Proj(a.projeto)
     relato = montar_picks(pr)
@@ -978,6 +1009,11 @@ def cmd_cortar(a):
                   'ou corte antes dela, salvo se for de propósito.' % ' '.join(ws[-4:]))
         nivel, msg = julgar_abertura(pk['words'])
         print('   %s%s' % ({'ok': '', 'aviso': 'AVISO: ', 'erro': 'NÃO PASSA (vale para cortes fora da pasta STORIES): '}[nivel], msg))
+        avisos, resumo = nitidez_da_fonte(pr, pk)
+        for m in avisos:
+            print('   AVISO: ' + m)
+        if resumo:
+            print('   ' + resumo)
     print('\nPróximo passo: rodar "amarelo base -p ..." (pode ser em segundo plano) e escrever %s' % (pr.T / 'edicao.json'))
 
 
