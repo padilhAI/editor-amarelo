@@ -7,7 +7,7 @@ Code, messages and the manual are in Portuguese; this page is the English summar
 ## How it works
 
 1. **Transcribe** the video (Deepgram) and write a timed text the agent reads.
-2. **Pick the cuts.** The agent reads the transcript and writes `cortes.json`: which passages make a reel, with stutters and silences removed. The tool warns when a cut ends mid-sentence.
+2. **Pick the cuts.** The agent reads the transcript and writes `cortes.json`: which passages make a reel, with stutters and silences removed. The tool warns when a cut ends mid-sentence or when the camera lost focus in a chosen passage (sharpness of the face in the source, against the cut's own median).
 3. **Reframe to 9:16** with face tracking (YuNet + OpenCV), and convert iPhone HDR to SDR so colour does not wash out.
 4. **Render captions and graphics** in headless Chrome, frame by frame, joined with FFmpeg. Two styles share the same engine: *amarelo* (word blocks, cards, pauses) and *laranja* (wide blocks, cards, B-roll from a folder or from the recording itself).
 5. **Check before delivery.** Every caption word is matched against the audio (missing, late or outside the safe area fails the cut), and a final verifier (`verificar-final/`) rejects black bars, shaky framing, frozen frames, long pauses, clipped audio and a black opening. A cut that fails is not delivered.
