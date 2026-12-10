@@ -20,6 +20,7 @@ Formatos de cortes.json e edicao.json, regras e fluxo: MANUAL.md nesta pasta.
 Roda em macOS e Windows, com Python 3.9 ou mais novo. Só a base 9:16 precisa de OpenCV e numpy.
 """
 import argparse
+import csv
 import datetime
 import glob
 import hashlib
@@ -293,6 +294,10 @@ def em_uso(arq, e):
         % (arq, e.strerror or e))
 
 
+def id_bruto(gravado, fid):
+    return '%s-%s' % (re.sub(r'\D', '', str(gravado))[2:8] or 'semdata', fid)
+
+
 def slug(s):
     s = unicodedata.normalize('NFD', str(s).lower()).encode('ascii', 'ignore').decode()
     return re.sub(r'[^a-z0-9]+', '-', s).strip('-') or 'video'
@@ -449,6 +454,20 @@ class Proj:
     def salvar(self):
         jsave(self.T / 'projeto.json', self.pj)
 
+    def id_bruto(self, fid):
+        """Identificador do bruto (AAMMDD da gravação + nome do arquivo), igual em todo projeto que usar o mesmo arquivo."""
+        f = self.pj['fontes'][fid]
+        if not f.get('id'):   # projeto anterior ao id: calcula agora e guarda
+            src = Path(f.get('source', ''))
+            gravado = f.get('video', {}).get('gravado') or (probe(src)[0]['gravado'] if src.is_file() else self.pj.get('criado', ''))
+            f['id'] = id_bruto(gravado, fid)
+            self.salvar()
+        return f['id']
+
+    def id_corte(self, key):
+        """Identificador do corte: o do bruto + a chave do corte. Vai no entregas.json e no registro de cortes."""
+        return '%s-%s' % (self.id_bruto(self.pick(key)['fonte']), key)
+
     def fonte_id(self, fid=None):
         ids = list(self.pj['fontes'])
         if fid:
@@ -536,7 +555,10 @@ def probe(v):
     if dur <= 0:
         die('não consegui ler a duração do vídeo: %s' % v)
     hdr = vs.get('color_transfer') in ('arib-std-b67', 'smpte2084')
-    return {'width': w, 'height': h, 'fps': fps, 'duration': dur, 'hdr': hdr}, int(au[0].get('channels', 2))
+    gravado = str(info['format'].get('tags', {}).get('creation_time', ''))[:10]   # a câmera grava; vale em qualquer cópia
+    if not re.match(r'(19[89]|20)\d\d-\d\d-\d\d$', gravado):
+        gravado = datetime.date.fromtimestamp(os.path.getmtime(v)).isoformat()
+    return {'width': w, 'height': h, 'fps': fps, 'duration': dur, 'hdr': hdr, 'gravado': gravado}, int(au[0].get('channels', 2))
 
 
 def rms_canais(v, dur, canais):
@@ -697,7 +719,7 @@ def cmd_iniciar(a):
         t0 = time.time()
         meta, canais = probe(v)
         f = pj['fontes'].setdefault(fid, {})
-        f.update({'source': str(v), 'video': meta})
+        f.update({'source': str(v), 'video': meta, 'id': id_bruto(meta['gravado'], fid)})
         wav, mp3 = T / ('audio-fonte-%s.wav' % fid), T / ('audio-%s.mp3' % fid)
         if a.canal or not wav.is_file() or not mp3.is_file():
             af, nota = escolher_canal(rms_canais(v, meta['duration'], canais), a.canal)
@@ -716,7 +738,7 @@ def cmd_iniciar(a):
         nfalas, por_falante = escrever_texto(data, T / ('transcricao-%s.txt' % fid))
         jsave(pjf, pj)
         npal = len(data['results']['channels'][0]['alternatives'][0]['words'])
-        print('\nFONTE %s  (%s)' % (fid, v.name))
+        print('\nFONTE %s  (%s)  id %s' % (fid, v.name, f['id']))
         print('  vídeo: %dx%d %s, %.2f fps, %s (%.1f s)' % (meta['width'], meta['height'], 'vertical' if meta['height'] > meta['width'] else 'horizontal',
                                                           meta['fps'], mmss(meta['duration']), meta['duration']))
         print('  áudio: %s' % f.get('audio', '?'))
@@ -2006,6 +2028,47 @@ def assinatura(plano):
     return hashlib.md5(json.dumps(plano, sort_keys=True, ensure_ascii=False).encode('utf-8')).hexdigest()[:12]
 
 
+COLUNAS_AUTO = ['id', 'bruto_id', 'entregue_em', 'perfil', 'projeto', 'bruto', 'corte', 'titulo', 'abre_com',
+                'inicio_no_bruto', 'fim_no_bruto', 'duracao', 'arquivo', 'ok']
+COLUNAS_A_MAO = ['post_link', 'postado_em', 'visualizacoes', 'retencao_3s', 'refacoes', 'obs']   # o finalizar não mexe
+
+
+def registro_cortes():
+    return Path(CFG.get('registro_cortes') or (CASA / 'registro-cortes.csv')).expanduser()
+
+
+def registrar_corte(pr, key, out, ok, dur):
+    """Uma linha por corte no registro geral (CSV), pelo id: bruto → corte → arquivo → post → métricas.
+    Renderizar de novo atualiza as colunas do Editor Amarelo e mantém as preenchidas depois (post, métricas)."""
+    pk = pr.pick(key)
+    ws = pk.get('words', [])
+    linha = {'id': pr.id_corte(key), 'bruto_id': pr.id_bruto(pk['fonte']),
+             'entregue_em': datetime.datetime.now().isoformat(timespec='minutes'), 'perfil': pr.pj.get('perfil', ''),
+             'projeto': str(pr.P), 'bruto': pr.pj['fontes'][pk['fonte']].get('source', ''), 'corte': key,
+             'titulo': pk.get('title', key), 'abre_com': ' '.join(w['word'] for w in ws[:8]),
+             'inicio_no_bruto': '%.2f' % pk['spans'][0]['start'] if pk.get('spans') else '',
+             'fim_no_bruto': '%.2f' % pk['spans'][-1]['end'] if pk.get('spans') else '',
+             'duracao': '%.2f' % dur, 'arquivo': str(out), 'ok': 'sim' if ok else 'não'}
+    arq = registro_cortes()
+    linhas = []
+    if arq.is_file():
+        with open(arq, newline='', encoding='utf-8-sig') as f:
+            linhas = list(csv.DictReader(f))
+    ant = next((l for l in linhas if l.get('id') == linha['id']), None)
+    if ant is not None:
+        ant.update(linha)
+    else:
+        linhas.append(dict(linha, **{c: '' for c in COLUNAS_A_MAO}))
+    arq.parent.mkdir(parents=True, exist_ok=True)
+    tmp = arq.with_name(arq.name + '.tmp')
+    with open(tmp, 'w', newline='', encoding='utf-8-sig') as f:   # -sig: o Excel abre com acento
+        w = csv.DictWriter(f, fieldnames=COLUNAS_AUTO + COLUNAS_A_MAO, extrasaction='ignore')
+        w.writeheader()
+        w.writerows(linhas)
+    os.replace(tmp, arq)
+    return arq
+
+
 def cmd_finalizar(a):
     pr = Proj(a.projeto)
     planos = preparar_planos(pr, a.keys)
@@ -2064,10 +2127,12 @@ def cmd_finalizar(a):
         ok = not problemas
         tudo_ok = tudo_ok and ok
         mb = pr.T / 'base' / (key + '.json')
-        entregas[key] = {'out': plano['out'], 'ok': ok, 'problemas': problemas,
+        entregas[key] = {'id': pr.id_corte(key), 'out': plano['out'], 'ok': ok, 'problemas': problemas,
                          'base': jload(mb).get('feito') if mb.is_file() else None, 'plano': assinatura(plano)}
         jsave(reg, entregas)
+        reg_cortes = registrar_corte(pr, key, plano['out'], ok, dur)
         print('\n%s %s — %s' % ('PRONTO ' if ok else 'REVISAR', key, plano['out']))
+        print('   id %s (registro de cortes: %s)' % (entregas[key]['id'], reg_cortes))
         print('   %s' % resumo)
         print('   checagem quadro a quadro: %s' % ('%s quadros, %s palavras, faltando %s, atrasadas %s, fora da área segura %s' % qa.groups() if qa else 'não rodou'))
         print('   render em %.0f s (%.1fx o tempo do vídeo), %d Chromes' % (seg, seg / max(dur, 0.1), a.workers))
