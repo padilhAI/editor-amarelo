@@ -725,6 +725,9 @@ def cmd_iniciar(a):
         print('  transcrição: %s — %d palavras, %d falas, tempo por falante (s): %s' % (custo, npal, nfalas, por_falante))
         print('  texto para ler: %s' % (T / ('transcricao-%s.txt' % fid)))
         print('  (%.0f s)' % (time.time() - t0))
+    log = indexar_na_busca(T)
+    if log:
+        print('\nbusca por assunto: indexando a transcrição em segundo plano (registro em %s)' % log)
     print('\nPróximo passo: ler o texto, escrever %s e rodar: amarelo cortar -p "%s"' % (T / 'cortes.json', P))
 
 
@@ -757,6 +760,21 @@ def busca_transcricoes():
     d = Path(pasta).expanduser()
     py = d / '.venv' / ('Scripts/python.exe' if WINDOWS else 'bin/python')
     return (py, d / 'busca.py') if py.is_file() and (d / 'busca.py').is_file() else None
+
+
+def indexar_na_busca(T):
+    """Põe a transcrição no índice da busca assim que ela existe: o gatilho é o fim da transcrição, não uma rotina que
+    olha pastas de tempos em tempos. Roda solta, sem segurar o trabalho; a busca pula o que já está no índice."""
+    bt = busca_transcricoes()
+    if not bt:
+        return None
+    log = Path(T) / 'qa' / 'busca-indexar.log'
+    log.parent.mkdir(parents=True, exist_ok=True)
+    solto = {'creationflags': 0x00000008 | 0x00000200} if WINDOWS else {'start_new_session': True}   # DETACHED | NEW_GROUP
+    with open(log, 'a', encoding='utf-8') as f:
+        subprocess.Popen([str(bt[0]), str(bt[1]), 'indexar', str(T)], stdout=f, stderr=subprocess.STDOUT,
+                         stdin=subprocess.DEVNULL, **solto)
+    return log
 
 
 def cmd_buscar(a):
