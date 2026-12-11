@@ -21,7 +21,7 @@ Refazer um corte não sobrescreve a entrega: o `finalizar` move a versão anteri
 
 Outros:
 - `palavras -p P INICIO FIM`: palavras da fonte com tempo (`<1.2>` = silêncio, `[S1]` = outro falante).
-- `buscar -p P "assunto" [-k 5] [--fonte ID]`: trechos da transcrição sobre um assunto, pelo significado (acha "quanto cobra" mesmo que a fala diga "o preço é"). Roda no computador, sem custo. Precisa do projeto busca-transcricoes: `configurar --busca PASTA`.
+- `buscar -p P "assunto" [-k 5] [--fonte ID]`: trechos da transcrição sobre um assunto, pelo significado (acha "quanto cobra" mesmo que a fala diga "o preço é"). Roda no computador, sem custo. Precisa do projeto busca-transcricoes: `configurar --busca PASTA`. Com ela configurada, o `iniciar` já põe a transcrição no índice geral da busca, em segundo plano (registro em `_trabalho/qa/busca-indexar.log`).
 - `falas -p P [key] [--palavras]`: falas do corte no tempo do corte.
 - `imagens -p P [--pasta PASTA] [--n 24]`: estilo laranja. Folhas de contato da gravação e de cada vídeo da pasta de B-roll, com o segundo de cada quadro, para escolher o `"de"` de cada B-roll. `--pasta` fica guardada no projeto.
 - `estado -p P`: situação de cada corte — PRONTO, REVISAR (com o problema), DESATUALIZADO (o corte ou a base mudou depois do render) ou SEM FINAL — e o resultado da checagem de enquadramento.
