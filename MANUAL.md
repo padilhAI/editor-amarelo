@@ -19,6 +19,8 @@ amarelo limpar -p "<projeto>" [--tudo]      # cache de quadros; --tudo (depois d
 
 Refazer um corte não sobrescreve a entrega: o `finalizar` move a versão anterior para `_trabalho/anteriores/` (com data e hora no nome) e, se o render falhar, devolve o arquivo ao lugar. Só é guardada a versão que tinha passado na checagem: um render que deu `REVISAR` não é entrega e o `finalizar` seguinte o substitui.
 
+Cada corte tem um id, `AAMMDD-fonte-key` (data da gravação, que a câmera grava no arquivo, + nome do bruto + chave do corte; ex.: `261209-c0842-s1-padroes`). O `finalizar` grava esse id no `entregas.json` e atualiza uma linha por corte no registro geral, `~/.editor-amarelo/registro-cortes.csv` (outro caminho: `"registro_cortes"` no `config.json`). A linha traz o bruto, o trecho usado (início e fim no bruto), as primeiras palavras, o arquivo e se passou. As colunas `post_link`, `postado_em`, `visualizacoes`, `retencao_3s`, `refacoes` e `obs` são preenchidas depois, à mão, e um novo render não apaga o que já estiver nelas. Para que serve: cruzar o desempenho do post com a decisão de corte (por onde começou, quanto durou). A retenção oscila muito, então esses números não mudam as regras sem uma amostra grande e sem a aprovação do dono.
+
 Outros:
 - `palavras -p P INICIO FIM`: palavras da fonte com tempo (`<1.2>` = silêncio, `[S1]` = outro falante).
 - `buscar -p P "assunto" [-k 5] [--fonte ID]`: trechos da transcrição sobre um assunto, pelo significado (acha "quanto cobra" mesmo que a fala diga "o preço é"). Roda no computador, sem custo. Precisa do projeto busca-transcricoes: `configurar --busca PASTA`. Com ela configurada, o `iniciar` já põe a transcrição no índice geral da busca, em segundo plano (registro em `_trabalho/qa/busca-indexar.log`).
