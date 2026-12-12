@@ -887,7 +887,7 @@ def montar_picks(pr):
                     v = float(s[campo])
                 except (TypeError, ValueError):
                     die('[%s] "%s" é um tempo em segundos na fonte (veio %r)' % (key, campo, s[campo]))
-                if abs(v - ref) > AJUSTE_DE_EMENDA:
+                if round(abs(v - ref), 3) > AJUSTE_DE_EMENDA:   # tempos em milésimos: 0,6 s exatos ainda valem
                     die('[%s] "%s": %.2f s está a mais de %g s do %s do trecho (%.2f s). Esse campo só acerta a emenda; para mudar '
                         'o trecho, mude "de"/"ate".' % (key, campo, v, AJUSTE_DE_EMENDA, nome, ref))
                 if campo == 'ini':

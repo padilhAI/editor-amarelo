@@ -259,7 +259,6 @@ RECUSAS = 'fica antes do começo|passa de uma palavra inteira'
 class AjusteFino(unittest.TestCase):
     """"ini"/"fim": o segundo exato da fonte em que o trecho começa ou termina, até 0,6 s da palavra de "de"/"ate"."""
 
-    @unittest.expectedFailure
     @given(cortes(com_ajuste=True, max_trechos=2))
     @example((falas_fixas((0.0, 0.5), (0.5, 1.0), (1.0, 1.5)), [({'a': 0.0, 'b': 0.0, 'de': 'A', 'ate': 'A', 'fim': 1.1}, 0, 0, [])], None))
     def test_ini_e_fim_valem_ate_0_6_s_exatos(self, caso):
