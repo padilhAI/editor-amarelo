@@ -16,6 +16,6 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
-      - run: pip install numpy
+      - run: pip install numpy hypothesis
       - run: python -m unittest discover -p 'test_*.py' -v
       - run: python -m unittest discover -s verificar-final -p 'test_*.py' -v

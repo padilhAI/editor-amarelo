@@ -1,6 +1,7 @@
 # Gerado / cache
 __pycache__/
 *.pyc
+.hypothesis/
 .DS_Store
 ._*
 motor/node_modules/
