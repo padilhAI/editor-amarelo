@@ -253,7 +253,7 @@ def falas_fixas(*tempos):
     return [{'word': 'a', 'punctuated_word': 'A', 'start': x, 'end': y} for x, y in tempos]
 
 
-RECUSAS = 'fica antes do começo|passa de uma palavra inteira'
+RECUSAS = 'fica antes do começo|passa de uma palavra inteira|ficou sem nenhuma palavra'
 
 
 class AjusteFino(unittest.TestCase):
@@ -269,6 +269,7 @@ class AjusteFino(unittest.TestCase):
 
     @given(cortes(com_ajuste=True, max_trechos=2))
     @example((falas_fixas((0.0, 0.25), (1.25, 1.75), (1.75, 2.25)), [({'a': 0.0, 'b': 1.25, 'de': 'A', 'ate': 'A', 'ini': 0.5}, 0, 1, [])], None))
+    @example((falas_fixas((0.0, 0.5), (1.5, 2.0)), [({'a': 0.0, 'b': 0.0, 'de': 'A', 'ate': 'A', 'ini': 0.55}, 0, 0, [])], None))
     def test_ini_e_fim_nunca_geram_span_ao_contrario(self, caso):
         """Ou o "cortar" recusa com mensagem, ou todo span tem duração positiva. Contraexemplo: "ini" depois do fim da
         1ª palavra, seguida de silêncio longo: o silêncio fechava o pedaço em 0,39 s, antes do começo dele (0,5 s)."""
@@ -293,16 +294,16 @@ class AjusteFino(unittest.TestCase):
         self.assertAlmostEqual(pk['duration'], sum(a['end'] - a['start'] for a in pk['spans']), places=3)
         self.assertEqual([nrm(w['word']) for w in pk['words']], [nrm(t) for t in ['gente', 'então', 'vai', 'fazer', 'isso']])
 
-    @unittest.expectedFailure
     @given(cortes(com_ajuste=True, max_trechos=2))
     @example((falas_fixas((0.0, 0.5), (1.5, 2.0), (2.0, 2.25)),
               [({'a': 1.5, 'b': 2.0, 'de': 'A', 'ate': 'A', 'fim': 1.75}, 1, 2, []), ({'a': 0.0, 'b': 0.0, 'de': 'A', 'ate': 'A'}, 0, 0, [])],
               None))
     def test_ini_e_fim_mantem_a_legenda_em_ordem(self, caso):
         """As palavras do corte ficam em ordem e dentro do pedaço de áudio delas (test_emendas.py confere isso para um
-        "ini" depois do começo da palavra). Falha conhecida: "fim" antes do começo da última palavra (ainda a menos de
-        0,6 s do fim dela) tira a palavra do áudio, mas ela continua na legenda, depois do fim do trecho; com outro
-        trecho em seguida, a legenda sai fora de ordem ([0.0, 0.5, 0.25] no exemplo)."""
+        "ini" depois do começo da palavra). Contraexemplo: "fim" antes do começo da última palavra (ainda a menos de
+        0,6 s do fim dela) tirava a palavra do áudio, mas ela ficava na legenda, depois do fim do trecho; com outro
+        trecho em seguida, a legenda saía fora de ordem ([0.0, 0.5, 0.25] no exemplo). Decisão do titular (12/12):
+        a palavra que não se ouve sai da legenda."""
         W, trechos, sil = caso
         picks, erro = rodar_cortar(W, [corte_json('c', [s for s, *_ in trechos], sil)])
         if picks is None:
@@ -313,6 +314,16 @@ class AjusteFino(unittest.TestCase):
         self.assertEqual(tempos, sorted(tempos))
         self.assertTrue(all(w['end'] > w['start'] >= 0 for w in pk['words']))
         self.assertTrue(all(w['start'] < pk['duration'] for w in pk['words']), (pk['words'], pk['duration']))
+        self.assertTrue(all(w['end'] <= pk['duration'] + EPS for w in pk['words']), (pk['words'], pk['duration']))
+
+    def test_palavra_que_o_fim_tira_do_audio_sai_da_legenda(self):
+        """Trecho 1,5–2,25 s com "fim": 1.75: a 2ª palavra (2,0–2,25 s) fica fora do áudio e não pode ficar na legenda;
+        a 1ª, que o "fim" corta no meio, fica com o fim da legenda no fim do pedaço."""
+        W = falas_fixas((0.0, 0.5), (1.5, 2.0), (2.0, 2.25))
+        picks, erro = rodar_cortar(W, [corte_json('c', [{'a': 1.5, 'b': 2.0, 'de': 'A', 'ate': 'A', 'fim': 1.75}], None)])
+        self.assertIsNotNone(picks, erro)
+        self.assertEqual([w['id'] for w in picks[0]['words']], [1])
+        self.assertLessEqual(picks[0]['words'][0]['end'], picks[0]['duration'] + EPS)
 
 
 # ---------------------------------------------------------------- fim de frase e abertura

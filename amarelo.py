@@ -926,8 +926,12 @@ def montar_picks(pr):
                         'em %.2f s). Esse campo só acerta a emenda; para tirar a palavra, mude "de"/"ate".' % (key, s['de'], estado['seg'], e))
                 if round(e, 3) > round(estado['seg'], 3):   # pedaço vazio (palavras de tempo zero coladas entre dois "sem"): sem áudio, sem emenda
                     spans.append({'start': round(estado['seg'], 3), 'end': round(e, 3)})
-                for m in estado['cur']:   # "ini" depois do começo que a transcrição marcou: a palavra não começa antes do pedaço
-                    words.append((m, st_acc[0] + max(0.0, W[m]['start'] - estado['seg']), st_acc[0] + max(0.05, W[m]['end'] - estado['seg'])))
+                dur = e - estado['seg']
+                for m in estado['cur']:   # a legenda segue o áudio do pedaço ("ini"/"fim" podem deixar palavra de fora)
+                    a, b = W[m]['start'] - estado['seg'], W[m]['end'] - estado['seg']
+                    if b > a and (b <= 0 or a >= dur):   # palavra inteira fora do pedaço: não se ouve, sai da legenda
+                        continue                            # (tempo zero é falha da transcrição: a palavra fica)
+                    words.append((m, st_acc[0] + max(0.0, a), st_acc[0] + min(max(0.05, b), dur)))
                 st_acc[0] += e - estado['seg']
                 estado['cur'] = []
 
