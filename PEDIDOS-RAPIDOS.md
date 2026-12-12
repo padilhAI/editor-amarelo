@@ -30,6 +30,26 @@ Para deixar rodando de madrugada e revisar de manhã:
 | Algo quebrado | `o 04 trava em <0:12>. reproduz, corrige e me mostra o quadro antes e depois.` |
 | Vários de uma vez | `no 01 começa antes em "<…>"; tira o 05; no 03 sem pausa preta. prévia de cada um que mudou.` |
 
+## Palavras de ofício (uma palavra no lugar de um parágrafo)
+O agente conhece o jargão de edição. Um termo certo no pedido diz o que fazer sem explicar. Use junto com os pedidos acima e peça a prova, como sempre.
+
+| Termo | O que pede ao agente | Exemplo |
+|---|---|---|
+| gancho | os 3 primeiros segundos com a frase que prende, não a apresentação | `o 02 sem gancho. abre no gancho, mostra a primeira frase.` |
+| loop aberto | começar com a pergunta ou a promessa e pagar só no fim | `o 01 com loop aberto: começa na pergunta, a resposta fica no final.` |
+| payoff | o fim entrega o que o começo prometeu | `o 03 corta antes do payoff. estica até a resposta.` |
+| quebra de padrão | mudar algo na tela a cada 3 a 5 s (zoom, B-roll, destaque) | `o 04 fica parado do 0:08 ao 0:20. quebra de padrão ali.` |
+| respiro | pausa curta antes da frase de impacto (a única pausa que fica) | `respiro antes de "<frase>" no 02.` |
+| J-cut / L-cut | o som da próxima cena entra antes da imagem (J) ou continua depois (L) | `no 03 L-cut na saída do B-roll.` |
+| ducking | a trilha abaixa sozinha quando a voz entra | `a trilha brigando com a voz no 05. ducking.` |
+| prioridade de áudio | voz > efeito > trilha; nada cobre a voz | `o whoosh cobre a palavra no 0:04. prioridade de áudio.` |
+| safe area | nada embaixo dos botões e da legenda do Reels | `o destaque do 01 está na safe area? me mostra o quadro com a grade.` |
+| legibilidade | ler em tela de celular, de longe, em 1 s | `legenda do 02 ilegível no 0:12. mostra o quadro.` |
+| fecha a frase | o corte termina em ponto final, não em vírgula | `o 04 não fecha a frase. termina em "<…>".` |
+| loop sem emenda | o fim emenda no começo quando o Reels repete | `o 06 com loop sem emenda. me mostra o último e o primeiro quadro.` |
+
+Se um termo não muda o resultado, tire da lista. Se o mesmo termo for pedido duas vezes para o mesmo erro, é hora de virar aviso no `previa`/`finalizar`.
+
 ## Fechar
 ```
 aprovado. limpa o projeto e me diz quantos MB saíram.
