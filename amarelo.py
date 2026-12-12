@@ -921,6 +921,9 @@ def montar_picks(pr):
             estado = {'seg': st, 'cur': []}
 
             def fecha(e):
+                if round(e, 3) <= round(estado['seg'], 3):   # "ini"/"fim" passou de uma palavra inteira antes de silêncio ou "sem"
+                    die('[%s] trecho "%s": "ini"/"fim" passa de uma palavra inteira (o pedaço que começa em %.2f s da fonte acabaria '
+                        'em %.2f s). Esse campo só acerta a emenda; para tirar a palavra, mude "de"/"ate".' % (key, s['de'], estado['seg'], e))
                 spans.append({'start': round(estado['seg'], 3), 'end': round(e, 3)})
                 for m in estado['cur']:   # "ini" depois do começo que a transcrição marcou: a palavra não começa antes do pedaço
                     words.append((m, st_acc[0] + max(0.0, W[m]['start'] - estado['seg']), st_acc[0] + max(0.05, W[m]['end'] - estado['seg'])))

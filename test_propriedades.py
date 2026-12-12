@@ -267,7 +267,6 @@ class AjusteFino(unittest.TestCase):
         _, erro = rodar_cortar(W, [corte_json('c', [s for s, *_ in trechos], sil)])
         self.assertNotIn('está a mais de', erro)
 
-    @unittest.expectedFailure
     @given(cortes(com_ajuste=True, max_trechos=2))
     @example((falas_fixas((0.0, 0.25), (1.25, 1.75), (1.75, 2.25)), [({'a': 0.0, 'b': 1.25, 'de': 'A', 'ate': 'A', 'ini': 0.5}, 0, 1, [])], None))
     def test_ini_e_fim_nunca_geram_span_ao_contrario(self, caso):
