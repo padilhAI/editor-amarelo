@@ -33,7 +33,7 @@ Then, in Claude Code: `edita esse vídeo no estilo amarelo: <path>`. The full fl
 `pacote/empacotar.py` builds a zip for other machines (macOS and Windows) and refuses to build if it finds local paths, client names or API keys in any file.
 
 ```bash
-python3 -m unittest discover -p 'test_*.py'                    # editor
+python3 -m unittest discover -p 'test_*.py'                    # editor (needs hypothesis)
 python3 -m unittest discover -s verificar-final -p 'test_*.py'  # final verifier (needs numpy and ffmpeg)
 ```
 

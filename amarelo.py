@@ -887,7 +887,7 @@ def montar_picks(pr):
                     v = float(s[campo])
                 except (TypeError, ValueError):
                     die('[%s] "%s" é um tempo em segundos na fonte (veio %r)' % (key, campo, s[campo]))
-                if abs(v - ref) > AJUSTE_DE_EMENDA:
+                if round(abs(v - ref), 3) > AJUSTE_DE_EMENDA:   # tempos em milésimos: 0,6 s exatos ainda valem
                     die('[%s] "%s": %.2f s está a mais de %g s do %s do trecho (%.2f s). Esse campo só acerta a emenda; para mudar '
                         'o trecho, mude "de"/"ate".' % (key, campo, v, AJUSTE_DE_EMENDA, nome, ref))
                 if campo == 'ini':
@@ -921,7 +921,11 @@ def montar_picks(pr):
             estado = {'seg': st, 'cur': []}
 
             def fecha(e):
-                spans.append({'start': round(estado['seg'], 3), 'end': round(e, 3)})
+                if round(e, 3) < round(estado['seg'], 3):   # "ini"/"fim" passou de uma palavra inteira antes de silêncio ou "sem"
+                    die('[%s] trecho "%s": "ini"/"fim" passa de uma palavra inteira (o pedaço que começa em %.2f s da fonte acabaria '
+                        'em %.2f s). Esse campo só acerta a emenda; para tirar a palavra, mude "de"/"ate".' % (key, s['de'], estado['seg'], e))
+                if round(e, 3) > round(estado['seg'], 3):   # pedaço vazio (palavras de tempo zero coladas entre dois "sem"): sem áudio, sem emenda
+                    spans.append({'start': round(estado['seg'], 3), 'end': round(e, 3)})
                 for m in estado['cur']:   # "ini" depois do começo que a transcrição marcou: a palavra não começa antes do pedaço
                     words.append((m, st_acc[0] + max(0.0, W[m]['start'] - estado['seg']), st_acc[0] + max(0.05, W[m]['end'] - estado['seg'])))
                 st_acc[0] += e - estado['seg']
