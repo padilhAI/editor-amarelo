@@ -280,6 +280,19 @@ class AjusteFino(unittest.TestCase):
         for a in picks[0]['spans']:
             self.assertGreater(a['end'], a['start'], picks[0]['spans'])
 
+    def test_palavras_de_tempo_zero_entre_dois_sem_nao_param_o_cortar(self):
+        """Sem "ini"/"fim": palavra de tempo zero colada entre duas tiradas pelo "sem" dava pedaço de 5,0 a 5,0 s. A
+        recusa do pedaço ao contrário não pode pegar esse caso; o pedaço vazio só não vira span."""
+        W = [{'word': t, 'punctuated_word': t, 'start': a, 'end': b} for t, a, b in
+             [('gente', 4.0, 4.6), ('um', 5.0, 5.0), ('então', 5.0, 5.0), ('a', 5.0, 5.0), ('vai', 5.0, 5.5), ('fazer', 5.5, 6.0), ('isso', 6.0, 6.4)]]
+        s = {'a': 4.0, 'b': 6.0, 'de': 'gente', 'ate': 'isso', 'sem': ['gente [um] então', 'então [a] vai']}
+        picks, erro = rodar_cortar(W, [corte_json('c', [s], None)])
+        self.assertIsNotNone(picks, erro)
+        pk = picks[0]
+        self.assertTrue(all(a['end'] > a['start'] for a in pk['spans']), pk['spans'])
+        self.assertAlmostEqual(pk['duration'], sum(a['end'] - a['start'] for a in pk['spans']), places=3)
+        self.assertEqual([nrm(w['word']) for w in pk['words']], [nrm(t) for t in ['gente', 'então', 'vai', 'fazer', 'isso']])
+
     @unittest.expectedFailure
     @given(cortes(com_ajuste=True, max_trechos=2))
     @example((falas_fixas((0.0, 0.5), (1.5, 2.0), (2.0, 2.25)),
