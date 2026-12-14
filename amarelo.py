@@ -158,6 +158,33 @@ def die(msg):
     sys.exit(1)
 
 
+CARGAS = ('leve', 'total')
+
+
+def aplicar_carga(a, campo):
+    """base e finalizar ocupam o processador inteiro: só rodam depois de o dono dizer se está usando o computador.
+    leve = um por vez e prioridade baixa (o que ele estiver fazendo passa na frente); total = como pedido."""
+    if a.carga not in CARGAS:
+        die('falta --carga. Antes de renderizar, pergunte ao dono do vídeo se ele está usando o computador para outra coisa '
+            'agora: se estiver (ou se não der para perguntar), rode com --carga leve; se ele liberar, --carga total.')
+    if a.carga == 'leve':
+        setattr(a, campo, 1)
+        if hasattr(os, 'nice'):
+            try:
+                os.nice(15)   # os processos filhos (ffmpeg, node, Chrome) herdam
+            except OSError:
+                pass
+        if sys.platform == 'darwin':
+            subprocess.run(['taskpolicy', '-b', '-p', str(os.getpid())], capture_output=True)
+        elif os.name == 'nt':
+            try:
+                import ctypes
+                ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x4000)   # abaixo do normal
+            except Exception:
+                pass
+    print('carga %s: %d por vez%s' % (a.carga, getattr(a, campo), ', prioridade baixa' if a.carga == 'leve' else ''), flush=True)
+
+
 def jload(p):
     return json.loads(Path(p).read_text(encoding='utf-8-sig'))   # -sig: aceita o BOM que o Bloco de Notas põe
 
@@ -1276,6 +1303,7 @@ def garantir_base(pr, key):
 
 
 def cmd_base(a):
+    aplicar_carga(a, 'paralelo')
     pr = Proj(a.projeto)
     mudou = False
     if a.sem_filtro_rosto and pr.pj.get('rosto'):
@@ -2132,6 +2160,7 @@ def registrar_corte(pr, key, out, ok, dur):
 
 
 def cmd_finalizar(a):
+    aplicar_carga(a, 'workers')
     pr = Proj(a.projeto)
     planos = preparar_planos(pr, a.keys)
     reg = pr.T / 'entregas.json'
@@ -2653,6 +2682,7 @@ def main():
     p.add_argument('keys', nargs='*')
     p.add_argument('--refazer', action='store_true')
     p.add_argument('--paralelo', type=int, default=2)
+    p.add_argument('--carga', choices=CARGAS, help='leve = um por vez em prioridade baixa (o dono está usando o computador); total = processador liberado')
     p.add_argument('--rosto-h-min', type=float, help='ignora rostos menores que isto (fração da altura), ex. 0.18')
     p.add_argument('--rosto-cx-min', type=float)
     p.add_argument('--rosto-cx-max', type=float, help='ignora rostos à direita disto (0–1), ex. 0.68')
@@ -2665,6 +2695,7 @@ def main():
     p.add_argument('keys', nargs='*')
     p.add_argument('--workers', type=int, default=WORKERS)
     p.add_argument('--manter-quadros', action='store_true')
+    p.add_argument('--carga', choices=CARGAS, help='leve = um por vez em prioridade baixa (o dono está usando o computador); total = processador liberado')
     novo('estado', cmd_estado, 'situação do projeto')
     p = novo('folha', cmd_folha, 'folha de contato sob medida (mais quadros, trecho ou recorte ampliado)')
     p.add_argument('keys', nargs='*')
