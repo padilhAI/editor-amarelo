@@ -1107,6 +1107,15 @@ def base_rodando(pr, key):
     return False
 
 
+def quadros_do_video(v):
+    """Número de quadros gravado no arquivo (0 se o contêiner não disser)."""
+    r = run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=nb_frames', '-of', 'csv=p=0', str(v)], check=False)
+    try:
+        return int((r.stdout or '').strip().splitlines()[0])
+    except (ValueError, IndexError):
+        return 0
+
+
 def extrair_quadros(pr, key):
     """Quadros da base no cache do motor, com o MESMO comando do render.mjs (taxa constante, LUT do perfil junto).
     O motor reaproveita o que achar lá; fazer aqui deixa a prévia e o render começarem direto."""
@@ -1114,7 +1123,7 @@ def extrair_quadros(pr, key):
     d = pr.T / 'quadros' / key / 'base'
     lut = pr.lut()
     st = base.stat()
-    carimbo = {'base': [st.st_size, int(st.st_mtime)], 'lut': lut}
+    carimbo = {'base': [st.st_size, int(st.st_mtime)], 'lut': lut, 'quadros': 'passthrough'}   # 'quadros': cache antigo, com quadro repetido, não vale
     cf = d / 'origem.json'
 
     def em_dia():   # o cache só vale inteiro: mesma base, mesmo LUT e a mesma contagem de quadros gravada no fim
@@ -1158,11 +1167,17 @@ def extrair_quadros(pr, key):
                 die('nome do arquivo de LUT com espaço ou caractere especial: %s' % nome)
             cwd = str(Path(lut['file']).parent)
             args += ['-filter_complex', '[0:v]format=gbrp,split[a][b];[b]lut3d=file=%s[l];[a][l]blend=all_mode=normal:all_opacity=%s,format=yuv420p[v]' % (nome, lut['opacidade']), '-map', '[v]']
+        # 14/12/2026: um quadro de saída por quadro da base. Sem passthrough, com o LUT (filter_complex) e a base de tempo
+        # 1/2997003 do motor da base, o ffmpeg repetia o 1º quadro 2 vezes: a imagem atrasava 2 quadros em relação à voz.
+        args += ['-fps_mode', 'passthrough']
         r = subprocess.run(args + ['-q:v', '2', str(tmp / '%05d.jpg')], cwd=cwd, capture_output=True, text=True, encoding='utf-8', errors='replace')
         sem_appledouble(tmp)   # em disco exFAT o macOS cria ._*.jpg, que o motor contaria como quadros
         n = len(jpgs(tmp))
         if r.returncode != 0 or not n:
             die('extração dos quadros da base falhou (%s):\n%s' % (key, (r.stderr or '')[-800:]))
+        nb = quadros_do_video(base)
+        if nb and n != nb:
+            die('a extração de %s deu %d quadros e a base tem %d: a imagem sairia fora do tempo da voz' % (key, n, nb))
         jsave(tmp / 'origem.json', dict(carimbo, n=n))
         shutil.rmtree(d, ignore_errors=True)
         shutil.rmtree(d, ignore_errors=True)   # 2ª passada: no exFAT os ._ somem junto com o arquivo e atrapalham a 1ª

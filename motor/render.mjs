@@ -55,7 +55,8 @@ if (nbaseFiles() === 0) {
     lutArgs = ['-filter_complex', `[0:v]format=gbrp,split[a][b];[b]lut3d=file=${nome}[l];[a][l]blend=all_mode=normal:all_opacity=${Number(plan.lut.opacidade ?? 1)},format=yuv420p[v]`, '-map', '[v]'];
   }
   if (!lutArgs.length) lutArgs = ['-vf', 'scale=in_color_matrix=bt709:out_color_matrix=bt601:in_range=tv:out_range=pc'];   // 03/12/2026: base BT.709 -> JPEG BT.601 sem desvio de cor
-  const rx = spawnSync(FF, ['-v', 'error', '-i', path.resolve(plan.base), ...lutArgs, '-q:v', '2', path.resolve(work, 'base', '%05d.jpg')], { encoding: 'utf8', cwd: lutCwd, maxBuffer: 1 << 28 });
+  // 14/12/2026: um quadro por quadro da base (com o LUT, sem passthrough, o 1º quadro saía repetido 2 vezes)
+  const rx = spawnSync(FF, ['-v', 'error', '-i', path.resolve(plan.base), ...lutArgs, '-fps_mode', 'passthrough', '-q:v', '2', path.resolve(work, 'base', '%05d.jpg')], { encoding: 'utf8', cwd: lutCwd, maxBuffer: 1 << 28 });
   if (rx.status !== 0) throw new Error('extração dos quadros da base falhou\n' + (rx.stderr || '').slice(-2000));
 }
 const nbase = nbaseFiles();
