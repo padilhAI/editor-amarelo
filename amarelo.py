@@ -2069,6 +2069,22 @@ def folha_final(pr, key, arq, dur):
     return saida if saida.is_file() else None
 
 
+def apagar(arq):
+    """Apaga um arquivo. No exFAT do macOS, o nome com acento gravado em NFD é achado pelo nome em NFC (is_file dá
+    True), mas apagar pelo NFC falha: nesse caso apaga pelo nome como está no disco (14/12/2026)."""
+    arq = Path(arq)
+    try:
+        arq.unlink()
+        return
+    except FileNotFoundError:
+        alvo = unicodedata.normalize('NFC', arq.name)
+        for nome in os.listdir(arq.parent):
+            if nome != arq.name and unicodedata.normalize('NFC', nome) == alvo:
+                (arq.parent / nome).unlink()
+                return
+        raise
+
+
 def guardar_anterior(pr, arq):
     """Move a versão anterior de um final para _trabalho/anteriores (nada de entrega é sobrescrito ou apagado)."""
     arq = Path(arq)
@@ -2150,7 +2166,7 @@ def cmd_finalizar(a):
                 continue
             if ant and velho == ant.get('out') and not ant.get('ok'):
                 try:
-                    Path(velho).unlink()   # render anterior reprovado na checagem: não é entrega, não se guarda
+                    apagar(velho)   # render anterior reprovado na checagem: não é entrega, não se guarda
                 except PermissionError as e:
                     em_uso(velho, e)
                 continue
