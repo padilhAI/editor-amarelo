@@ -2472,7 +2472,7 @@ def cmd_diagnostico(a):
     f = achar_exe('node')
     v = _versao([f, '--version']) if f else None
     m = re.match(r'v(\d+)', v or '')
-    linha('node', bool(m) and int(m.group(1)) >= 18, '%s — %s' % (v, f) if v else 'não encontrado (precisa do 18 ou mais novo)')
+    linha('node', bool(m) and int(m.group(1)) >= 22, '%s — %s' % (v, f) if v else 'não encontrado (precisa do 22 ou mais novo)')
     f = achar_exe('chrome')
     v = _versao([f, '--version']) if f else None
     linha('Chrome de render', bool(v), '%s — %s' % (v, f) if v else ('não roda: %s' % f if f else 'não encontrado'))
