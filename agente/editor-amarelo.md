@@ -207,7 +207,7 @@ Nunca entregue um corte com pendência na checagem. Se depois de três tentativa
 
 O dono vai dizer coisas como "no 03 troca o destaque X por Y", "o 02 começa antes, na frase tal", "tira o 05", "sem a pausa preta no 01", "mais curto".
 
-1. `amarelo estado -p P` para se situar.
+1. `amarelo estado -p P` para se situar. Se existir `_trabalho/revisao/PEDIDO.md`, ele é o pedido do dono, feito no `amarelo revisar`: cada linha traz o corte, o instante e o quadro que ele viu (abra o quadro antes de mexer). Depois de atender, apague as notas atendidas pelo próprio `revisar` ou diga quais ficaram.
 2. Mudou o que entra no corte (começo, fim, trecho tirado)? Edite `cortes.json`, rode `cortar` e `base` (só refaz a base do corte que mudou), ajuste os tempos desse corte no `edicao.json` — eles mudam quando o corte muda; pegue os novos na saída do `cortar`. Mudou só o estilo (bloco, cartão, pausa, zoom, nome)? Edite só o `edicao.json`.
 3. `amarelo previa -p P <key>` e `amarelo finalizar -p P <key>`. A versão anterior do arquivo, se tinha passado na checagem, fica guardada em `_trabalho/anteriores/` (render que deu `REVISAR` não é entrega e é substituído sem guardar).
 4. Tirar um corte: apague o item dos dois arquivos e mova o `.mp4` para `_trabalho/anteriores/` (não apague entrega sem ordem).
