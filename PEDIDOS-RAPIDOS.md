@@ -17,6 +17,12 @@ Para deixar rodando de madrugada e revisar de manhã:
 ~/Documents/IA/ferramentas/video/editor-amarelo/noite.sh "<caminho do vídeo>" "<3 reels, sem dados da cliente>" <perfil>
 ```
 
+## Revisar assistindo (sem escrever o pedido)
+```
+amarelo revisar -p "<projeto>"
+```
+Abre os cortes no navegador. Viu algo? `N`, escreve (ou dita com Fn Fn) e `Enter`: o tempo e o quadro vão junto. No fim, mande ao agente: `atende o PEDIDO.md da revisão de <projeto>.`
+
 ## Correções (as mais comuns)
 | Quero | Pedido |
 |---|---|
