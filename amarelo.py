@@ -1348,26 +1348,17 @@ def python_base():
     return str(p)
 
 
-def motor_da_base():
-    """(reframe, render, renderizar): o enquadramento que vem com a ferramenta ou, com "enquadramento": "padcut" no
-    config, o Pad Cut AI instalado em "padcut" (mesmas contas; é de onde o enquadramento veio)."""
-    if CFG.get('enquadramento') == 'padcut':
-        pasta = Path(str(CFG.get('padcut') or '')).expanduser()
-        if not (pasta / 'padcutai' / 'render.py').is_file():
-            die('"enquadramento": "padcut" no config, mas o Pad Cut AI não está em "padcut": %s' % pasta)
-        sys.path.insert(0, str(pasta))
-        from padcutai.render import render_clip
-        from padcutai.server import render_options
-        from padcutai.tools import load_config
-        from padcutai import reframe
-        from padcutai import render as pc_render
-        opts = render_options({'style': 'sem', 'layout': 'focus', 'close': 'ritmo', 'title': False, 'title_style': 'discreto',
-                               'handle': '', 'platform': 'tiktok', 'voice': 'leve', 'normalize': True, 'enhance': True})
+MSG_PADCUT = ('"enquadramento": "padcut" no config não é mais aceito: a base do Pad Cut AI une imagem e som de cada trecho '
+              'num concat só e a imagem escorrega até meio quadro por emenda, enquanto o motor remonta a voz no tempo exato '
+              '(14/12/2026: boca até 160 ms atrás da voz em cortes de 16 trechos). Tire essa linha do config; a base usa o '
+              'enquadramento que vem com a ferramenta.')
 
-        def renderizar(fonte, pk, out, work):
-            return render_clip(load_config(), fonte['source'], fonte['video'], dict(pk, id='base-' + pk['key']), opts, out, work,
-                               lambda p: None, deliver=False)
-        return reframe, pc_render, renderizar
+
+def motor_da_base():
+    """(reframe, render, renderizar): o enquadramento que vem com a ferramenta, o único com a imagem no relógio da fala
+    (test_base_sincronia.py). O do Pad Cut AI ("enquadramento": "padcut") foi tirado em 14/12/2026: ver MSG_PADCUT."""
+    if CFG.get('enquadramento') == 'padcut':
+        die(MSG_PADCUT)
     if str(TK) not in sys.path:
         sys.path.insert(0, str(TK))
     from enquadramento import reframe
@@ -2533,7 +2524,7 @@ def cmd_diagnostico(a):
                     '(https://aka.ms/vs/17/release/vc_redist.x64.exe) ou, nas edições N do Windows, do "Media Feature Pack"')
         linha('base 9:16', False, 'OpenCV ou numpy não carregam em %s: %s%s' % (py, erro, dica))
     if CFG.get('enquadramento') == 'padcut':
-        linha('enquadramento', (Path(str(CFG.get('padcut') or '')) / 'padcutai' / 'render.py').is_file(), 'Pad Cut AI em %s' % CFG.get('padcut'))
+        linha('enquadramento', False, MSG_PADCUT)
     else:
         mod = TK / 'enquadramento' / 'modelos' / 'face_detection_yunet_2023mar.onnx'
         linha('enquadramento', mod.is_file(), str(TK / 'enquadramento'))
