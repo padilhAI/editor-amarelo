@@ -2352,6 +2352,258 @@ def cmd_folha(a):
 
 
 # ---------------------------------------------------------------- estado / limpar
+# ---------------------------------------------------------------- revisar
+def tempo_nota(t):
+    return '%d:%04.1f' % (int(t) // 60, t % 60)
+
+
+def faixa_bytes(cabecalho, tamanho):
+    """Cabeçalho Range ("bytes=100-199", "bytes=500-", "bytes=-300") → (início, fim) inclusivos, ou None.
+    O Chrome só deixa pular para um ponto do vídeo quando o servidor responde a faixa pedida (206)."""
+    m = re.match(r'bytes=(\d*)-(\d*)$', (cabecalho or '').strip())
+    if not m or tamanho <= 0 or m.groups() == ('', ''):
+        return None
+    a, b = m.groups()
+    if a == '':
+        n = int(b)
+        return (max(0, tamanho - n), tamanho - 1) if n else None
+    ini, fim = int(a), (int(b) if b else tamanho - 1)
+    if ini >= tamanho or fim < ini:
+        return None
+    return ini, min(fim, tamanho - 1)
+
+
+def pedido_revisao(notas, cortes):
+    """Notas da revisão → pedido de correção no formato dos PEDIDOS-RAPIDOS (curto e com a prova pedida no fim)."""
+    ordem = [c['key'] for c in cortes]
+    titulos = {c['key']: c['title'] for c in cortes}
+    por = {}
+    for n in notas:
+        if n.get('texto', '').strip():
+            por.setdefault(n['key'], []).append(n)
+    if not por:
+        return ''
+    linhas = ['correções da revisão:']
+    for k in sorted(por, key=lambda k: ordem.index(k) if k in ordem else len(ordem)):
+        linhas.append('%s ("%s"):' % (k, titulos.get(k, k)))
+        for n in sorted(por[k], key=lambda n: n['t']):
+            q = ' (quadro: %s)' % n['quadro'] if n.get('quadro') else ''
+            linhas.append('- aos %s: %s%s' % (tempo_nota(n['t']), ' '.join(n['texto'].split()), q))
+    linhas += ['', 'me mostra o quadro antes e depois de cada mudança.']
+    return '\n'.join(linhas)
+
+
+REVISAR_HTML = r'''<!DOCTYPE html>
+<html lang="pt-BR"><head><meta charset="utf-8"><title>Revisão · Editor Amarelo</title>
+<style>
+body{margin:0;font:15px/1.4 -apple-system,system-ui,sans-serif;background:#111;color:#eee;display:flex;height:100vh}
+#lista{width:240px;overflow:auto;border-right:1px solid #333}
+#lista div{padding:10px 12px;cursor:pointer;border-bottom:1px solid #222}
+#lista div.ativo{background:#ffd400;color:#111}
+#lista small{display:block;opacity:.7}
+#meio{flex:1;display:flex;align-items:center;justify-content:center;background:#000}
+video{max-height:100vh;max-width:100%}
+#lado{width:360px;display:flex;flex-direction:column;border-left:1px solid #333}
+#ajuda{padding:12px;font-size:13px;opacity:.8;border-bottom:1px solid #333}
+kbd{background:#333;border-radius:4px;padding:1px 5px}
+#caixa{padding:12px;border-bottom:1px solid #333;display:none}
+#caixa textarea{width:100%;height:70px;box-sizing:border-box;background:#222;color:#eee;border:1px solid #555;border-radius:6px;padding:8px;font:inherit}
+#notas{flex:1;overflow:auto;padding:0 12px}
+.nota{padding:8px 0;border-bottom:1px solid #222;display:flex;gap:8px}
+.nota img{width:54px;border-radius:4px;cursor:pointer}
+.nota b{color:#ffd400;cursor:pointer}
+.nota button{margin-left:auto;background:none;border:0;color:#888;cursor:pointer}
+#rodape{padding:12px;border-top:1px solid #333}
+#rodape button{width:100%;padding:10px;background:#ffd400;border:0;border-radius:6px;font-weight:600;cursor:pointer}
+</style></head><body>
+<div id="lista"></div>
+<div id="meio"><video id="v" controls></video></div>
+<div id="lado">
+ <div id="ajuda"><kbd>N</kbd> pausa e abre a nota no ponto atual · <kbd>Enter</kbd> salva · <kbd>Esc</kbd> desiste ·
+ <kbd>espaço</kbd> toca/pausa · <kbd>←</kbd><kbd>→</kbd> 1 quadro · clique no tempo da nota para voltar ao ponto.<br>
+ As notas ficam em <code>_trabalho/revisao/</code>; o agente lê o <code>PEDIDO.md</code>.</div>
+ <div id="caixa"><div id="ponto"></div><textarea id="texto" placeholder="o que mudar aqui (ditado do Mac: aperte Fn duas vezes)"></textarea></div>
+ <div id="notas"></div>
+ <div id="rodape"><button id="copiar">Copiar o pedido</button></div>
+</div>
+<script>
+const v=document.getElementById('v'),texto=document.getElementById('texto'),caixa=document.getElementById('caixa');
+let cortes=[],atual=null,notas=[],tNota=0;
+const fmt=t=>Math.floor(t/60)+':'+(t%60).toFixed(1).padStart(4,'0');
+v.addEventListener('focus',()=>v.blur());   // o teclado fica com a página: com o vídeo em foco, Enter e espaço tocavam/pausavam por conta própria
+async function carregar(){cortes=await (await fetch('/cortes')).json();notas=await (await fetch('/notas')).json();
+ const l=document.getElementById('lista');l.innerHTML='';
+ cortes.forEach(c=>{const d=document.createElement('div');d.innerHTML='<b>'+c.key+'</b><small></small>';d.querySelector('small').textContent=c.title;d.onclick=()=>abrir(c.key);d.id='c-'+c.key;l.appendChild(d);});
+ if(cortes.length)abrir(cortes[0].key);}
+function abrir(k){atual=k;document.querySelectorAll('#lista div').forEach(d=>d.classList.toggle('ativo',d.id==='c-'+k));v.src='/video/'+encodeURIComponent(k);mostrar();}
+function mostrar(){const n=document.getElementById('notas');n.innerHTML='';
+ notas.filter(x=>x.key===atual).sort((a,b)=>a.t-b.t).forEach(x=>{const d=document.createElement('div');d.className='nota';
+  if(x.quadro){const i=document.createElement('img');i.src='/quadro/'+encodeURIComponent(x.quadro);i.onclick=()=>{v.currentTime=x.t};d.appendChild(i);}
+  const s=document.createElement('div');const b=document.createElement('b');b.textContent=fmt(x.t);b.onclick=()=>{v.currentTime=x.t;v.pause()};
+  s.appendChild(b);s.appendChild(document.createTextNode(' '+x.texto));d.appendChild(s);
+  const del=document.createElement('button');del.textContent='apagar';del.onclick=async()=>{await fetch('/apagar',{method:'POST',body:JSON.stringify({id:x.id})});notas=await (await fetch('/notas')).json();mostrar();};
+  d.appendChild(del);n.appendChild(d);});}
+function quadro(){if(v.readyState<2)return null;try{const c=document.createElement('canvas');c.width=270;c.height=Math.round(270*v.videoHeight/v.videoWidth)||480;
+ c.getContext('2d').drawImage(v,0,0,c.width,c.height);return c.toDataURL('image/jpeg',0.8);}catch(e){return null}}
+function abrirNota(){v.pause();tNota=v.currentTime;caixa.style.display='block';document.getElementById('ponto').textContent=atual+' aos '+fmt(tNota);texto.value='';texto.focus();}
+async function salvar(){const t=texto.value.trim();caixa.style.display='none';texto.blur();if(!t)return;
+ await fetch('/nota',{method:'POST',body:JSON.stringify({key:atual,t:tNota,texto:t,imagem:quadro()})});notas=await (await fetch('/notas')).json();mostrar();}
+document.addEventListener('keydown',e=>{
+ if(e.target===texto){if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();salvar();}else if(e.key==='Escape'){caixa.style.display='none';texto.blur();}return;}
+ if(e.key==='n'||e.key==='N'){e.preventDefault();abrirNota();}
+ else if(e.key===' '){e.preventDefault();v.paused?v.play():v.pause();}
+ else if(e.key==='ArrowRight'){e.preventDefault();v.pause();v.currentTime+=1/30;}
+ else if(e.key==='ArrowLeft'){e.preventDefault();v.pause();v.currentTime-=1/30;}});
+document.getElementById('copiar').onclick=async()=>{const p=await (await fetch('/pedido')).text();await navigator.clipboard.writeText(p);document.getElementById('copiar').textContent=p?'Copiado':'Sem notas';setTimeout(()=>document.getElementById('copiar').textContent='Copiar o pedido',1500);};
+carregar();
+</script></body></html>'''
+
+
+def servidor_revisao(pasta, cortes, porta=0):
+    """Servidor só deste computador (127.0.0.1) para revisar os finais: toca o vídeo e guarda as notas com o tempo e o
+    quadro em <pasta>/notas.json, <pasta>/quadros/ e <pasta>/PEDIDO.md. Devolve o servidor sem iniciar o laço."""
+    import base64
+    import http.server
+    import threading
+    pasta = Path(pasta)
+    (pasta / 'quadros').mkdir(parents=True, exist_ok=True)
+    arq = pasta / 'notas.json'
+    trava = threading.Lock()
+    por_key = {c['key']: c for c in cortes}
+
+    def ler():
+        return jload(arq) if arq.is_file() else []
+
+    def gravar(notas):
+        jsave(arq, notas)
+        p = pedido_revisao(notas, cortes)
+        (pasta / 'PEDIDO.md').write_text((p + '\n') if p else '', encoding='utf-8')
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def responder(self, corpo, tipo='application/json; charset=utf-8', codigo=200):
+            if isinstance(corpo, str):
+                corpo = corpo.encode('utf-8')
+            self.send_response(codigo)
+            self.send_header('Content-Type', tipo)
+            self.send_header('Content-Length', str(len(corpo)))
+            self.end_headers()
+            self.wfile.write(corpo)
+
+        def arquivo(self, f, tipo):
+            tam = f.stat().st_size
+            faixa = faixa_bytes(self.headers.get('Range'), tam)
+            if self.headers.get('Range') and not faixa:
+                self.send_response(416)
+                self.send_header('Content-Range', 'bytes */%d' % tam)
+                self.end_headers()
+                return
+            ini, fim = faixa or (0, tam - 1)
+            self.send_response(206 if faixa else 200)
+            self.send_header('Content-Type', tipo)
+            self.send_header('Accept-Ranges', 'bytes')
+            self.send_header('Content-Length', str(fim - ini + 1))
+            if faixa:
+                self.send_header('Content-Range', 'bytes %d-%d/%d' % (ini, fim, tam))
+            self.end_headers()
+            with open(f, 'rb') as h:
+                h.seek(ini)
+                falta = fim - ini + 1
+                try:
+                    while falta > 0:
+                        bloco = h.read(min(1 << 20, falta))
+                        if not bloco:
+                            break
+                        self.wfile.write(bloco)
+                        falta -= len(bloco)
+                except (BrokenPipeError, ConnectionResetError):   # o navegador desiste da faixa ao pular no vídeo
+                    pass
+
+        def do_GET(self):
+            from urllib.parse import unquote
+            caminho = unquote(self.path.split('?')[0])
+            if caminho == '/':
+                return self.responder(REVISAR_HTML, 'text/html; charset=utf-8')
+            if caminho == '/cortes':
+                return self.responder(json.dumps([{'key': c['key'], 'title': c['title']} for c in cortes], ensure_ascii=False))
+            if caminho == '/notas':
+                return self.responder(json.dumps(ler(), ensure_ascii=False))
+            if caminho == '/pedido':
+                return self.responder(pedido_revisao(ler(), cortes), 'text/plain; charset=utf-8')
+            if caminho.startswith('/video/') and caminho[7:] in por_key:
+                return self.arquivo(Path(por_key[caminho[7:]]['out']), 'video/mp4')
+            if caminho.startswith('/quadro/'):
+                f = pasta / 'quadros' / Path(caminho[8:]).name
+                if f.is_file():
+                    return self.arquivo(f, 'image/jpeg')
+            self.responder('{}', codigo=404)
+
+        def do_POST(self):
+            try:
+                d = json.loads(self.rfile.read(int(self.headers.get('Content-Length') or 0)) or b'{}')
+            except ValueError:
+                return self.responder('{"erro": "json"}', codigo=400)
+            with trava:
+                notas = ler()
+                if self.path == '/nota':
+                    if d.get('key') not in por_key or not str(d.get('texto', '')).strip():
+                        return self.responder('{"erro": "corte ou texto"}', codigo=400)
+                    t = max(0.0, float(d.get('t') or 0))
+                    nid = '%s-%06d-%s' % (d['key'], round(t * 1000), os.urandom(3).hex())
+                    nota = {'id': nid, 'key': d['key'], 't': round(t, 3), 'texto': str(d['texto']).strip(),
+                            'quando': datetime.datetime.now().isoformat(timespec='seconds')}
+                    img = str(d.get('imagem') or '')
+                    if img.startswith('data:image/jpeg;base64,'):
+                        nome = nid + '.jpg'
+                        (pasta / 'quadros' / nome).write_bytes(base64.b64decode(img.split(',', 1)[1]))
+                        nota['quadro'] = 'quadros/' + nome
+                    notas.append(nota)
+                elif self.path == '/apagar':
+                    notas = [n for n in notas if n.get('id') != d.get('id')]
+                else:
+                    return self.responder('{}', codigo=404)
+                gravar(notas)
+            self.responder(json.dumps({'ok': True}))
+
+    return http.server.ThreadingHTTPServer(('127.0.0.1', porta), H)
+
+
+def cmd_revisar(a):
+    pr = Proj(a.projeto)
+    entregas = jload(pr.T / 'entregas.json') if (pr.T / 'entregas.json').is_file() else {}
+    cortes = []
+    for k in pr.keys(a.keys):
+        ent = entregas.get(k)
+        out = ent if isinstance(ent, str) else (ent or {}).get('out')
+        if out and Path(out).is_file():
+            cortes.append({'key': k, 'title': pr.pick(k)['title'], 'out': out})
+        else:
+            print('AVISO: %s ainda não tem final; fica fora da revisão.' % k)
+    if not cortes:
+        die('nenhum corte com final para revisar; rode o finalizar antes.')
+    pasta = pr.T / 'revisao'
+    try:
+        srv = servidor_revisao(pasta, cortes, a.porta)
+    except OSError as e:
+        die('não deu para abrir a porta %d (%s); deixe sem --porta para usar uma livre.' % (a.porta, e.strerror))
+    url = 'http://127.0.0.1:%d/' % srv.server_address[1]
+    print('REVISÃO: %s  (%d cortes). Ctrl+C encerra.' % (url, len(cortes)))
+    print('notas em %s' % (pasta / 'notas.json'), flush=True)   # quem roda em segundo plano precisa do endereço já
+    if not a.sem_abrir:
+        import webbrowser
+        webbrowser.open(url)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+    p = (pasta / 'PEDIDO.md').read_text(encoding='utf-8').strip() if (pasta / 'PEDIDO.md').is_file() else ''
+    print('\n' + (p + '\n\npedido em %s' % (pasta / 'PEDIDO.md') if p else 'nenhuma nota.'))
+
+
 def cmd_estado(a):
     pr = Proj(a.projeto)
     print('PROJETO: %s  (perfil %s, criado em %s)' % (pr.P, pr.pj.get('perfil'), pr.pj.get('criado')))
@@ -2719,6 +2971,10 @@ def main():
     p.add_argument('--manter-quadros', action='store_true')
     p.add_argument('--carga', choices=CARGAS, help='leve = um por vez em prioridade baixa (o dono está usando o computador); total = processador liberado')
     novo('estado', cmd_estado, 'situação do projeto')
+    p = novo('revisar', cmd_revisar, 'abre os finais no navegador; N marca uma nota no ponto (vira o PEDIDO.md)')
+    p.add_argument('keys', nargs='*')
+    p.add_argument('--porta', type=int, default=0, help='porta local (padrão: uma livre)')
+    p.add_argument('--sem-abrir', action='store_true', help='não abre o navegador sozinho')
     p = novo('folha', cmd_folha, 'folha de contato sob medida (mais quadros, trecho ou recorte ampliado)')
     p.add_argument('keys', nargs='*')
     p.add_argument('--de', choices=['base', 'final'], default='base')
