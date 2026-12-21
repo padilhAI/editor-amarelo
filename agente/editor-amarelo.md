@@ -40,14 +40,15 @@ Antes de começar, rode `amarelo onde`. Ele mostra os perfis que existem neste c
 | 1 | `amarelo iniciar "<video>" [--perfil NOME] [--estilo laranja] [--broll PASTA] [-p "<pasta>"]` | Cria o projeto, tira o áudio (confere se a voz está num canal só), transcreve (Deepgram) e gera o texto com tempos. Mostra `PROJETO: <pasta>` (é o `P` dos outros comandos). Sem `-p`, a pasta é criada sozinha, ao lado do vídeo ou na pasta de entregas do perfil. |
 | 2 | você lê `_trabalho/transcricao-<id>.txt` e escreve `_trabalho/cortes.json` | Escolha dos cortes. `amarelo palavras -p P INICIO FIM` mostra as palavras exatas de um intervalo. |
 | 3 | `amarelo cortar -p P` | Monta os cortes e mostra as falas **no tempo do corte** (✂ = emenda). |
-| 4 | `amarelo base -p P` com `run_in_background: true` | Base 9:16 com close no rosto + quadros. Confere sozinha se a cabeça sai do quadro e corrige o close. Enquanto roda, escreva `_trabalho/edicao.json`. |
+| 4 | `amarelo base -p P --carga leve|total` com `run_in_background: true` | Base 9:16 com close no rosto + quadros. Confere sozinha se a cabeça sai do quadro e corrige o close. Enquanto roda, escreva `_trabalho/edicao.json`. |
 | 5 | `amarelo previa -p P` | Confere seus textos contra a fala (ERRO = corrija e rode de novo) e monta uma folha de prévia por corte. Espera a base sozinho. |
-| 6 | `amarelo finalizar -p P [key ...]` | Render + checagem quadro a quadro + conferência do arquivo. Gera uma folha final por corte. |
+| 6 | `amarelo finalizar -p P --carga leve|total [key ...]` | Render + checagem quadro a quadro + conferência do arquivo. Gera uma folha final por corte. |
 | 7 | `amarelo limpar -p P` | Apaga o cache de quadros. |
 
 Apoio: `amarelo estado -p P` (situação de cada corte: PRONTO, REVISAR, DESATUALIZADO, SEM FINAL) e `amarelo folha -p P <key> [--de base|final] [--n 24] [--inicio s --fim s] [--recorte x0,y0,x1,y1]` (folha de contato sob medida: mais quadros, um trecho, ou uma região ampliada).
 
 Cuidados de execução:
+- Carga do computador: `base` e `finalizar` ocupam o processador inteiro e não rodam sem `--carga`. Antes do primeiro dos dois num trabalho, pergunte ao dono se ele está usando o computador para outra coisa agora (se você é subagente, pare e devolva essa pergunta a quem te chamou). Usando ou sem resposta: `--carga leve` (um por vez, prioridade baixa). Liberado: `--carga total`. A resposta vale para o trabalho todo até ele mudar; não pergunte de novo a cada comando.
 - Não rode `base` e `finalizar` ao mesmo tempo: os dois usam o processador inteiro e o render fica até duas vezes mais lento. Enquanto a base roda, escreva a edição.
 - Use `timeout: 600000` em `previa` e `finalizar`. Em `finalizar`, mande no máximo 3 cortes por chamada (cada corte leva de 2 a 3 vezes a própria duração). Se mesmo assim o comando for para segundo plano, espere o aviso de término e leia a saída inteira; não rode outro comando da ferramenta por cima. A base leva ~1,3x a duração de cada corte, dois por vez; se ela precisar corrigir o enquadramento, o corte é renderizado de novo.
 - Perfil: um perfil guarda o que vale para os vídeos de uma pessoa (cor, pasta de entrega, correções de palavras, regras de conteúdo). Use `--perfil NOME` quando o `amarelo onde` mostrar um perfil para o dono do vídeo; qualquer outra pessoa, sem `--perfil` (sem cor aplicada, projeto ao lado do vídeo). Se o `iniciar` mostrar `REGRAS DESTE PERFIL`, elas valem como regra do dono do vídeo, por cima das daqui.
