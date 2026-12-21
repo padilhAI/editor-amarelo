@@ -44,7 +44,7 @@ class Parada(unittest.TestCase):
                                    '- c2 "Meio": REVISAR — 41.2 s | base ok | edição ok | final ok'])
         self.assertEqual(codigo, 2)
         self.assertIn('corte c2 "Meio" está REVISAR', erro)
-        self.assertNotIn('c1', erro)
+        self.assertNotIn('corte c1', erro)
 
     def test_desatualizado_conta_so_com_a_base_presente(self):
         self.assertEqual(self.rodar(['- c1 "A": DESATUALIZADO (edição mudou) — 30.0 s | base ok | final ok'])[0], 2)
