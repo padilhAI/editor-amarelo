@@ -46,6 +46,7 @@ ARQUIVOS = {
     'enquadramento/modelos/face_detection_yunet_2023mar.onnx': 'app/enquadramento/modelos/face_detection_yunet_2023mar.onnx',
     'motor/render.mjs': 'app/motor/render.mjs',
     'motor/engine.html': 'app/motor/engine.html',
+    'motor/pessoa.swift': 'app/motor/pessoa.swift',
     'motor/package.json': 'app/motor/package.json',
     'motor/package-lock.json': 'app/motor/package-lock.json',
     '_fontes/Montserrat[wght].ttf': 'app/_fontes/Montserrat[wght].ttf',

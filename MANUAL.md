@@ -96,6 +96,24 @@ Tempos = **tempo do corte** (os que o `cortar`/`falas` mostram). Servem só para
 - No perfil: `"titulo_fixo": true` faz o `previa` e o `finalizar` avisarem quando um corte de `REELS` vem sem título; `"legenda": "grossa"` vale para todos os cortes da pessoa.
 - `nome`: nome do arquivo final (sem `:` nem parênteses); `pasta`: `REELS` ou `STORIES`.
 
+## Cartão atrás da cabeça (os dois estilos, só no macOS)
+
+Um cartão escuro entre a pessoa e a parede: a cabeça passa na frente dele e o texto fica acima. Serve para corte que explica um número ou uma fórmula. O texto é apoio, não precisa ser a fala exata, e a legenda corrida continua embaixo.
+
+```json
+"atras": [{"t": 0.3, "ate": 23.0, "passos": [
+  {"t": 0.3,  "linhas": ["Preço", "médio"]},
+  {"t": 3.5,  "fracao": ["Receita", ""]},
+  {"t": 6.2,  "fracao": ["Receita", "Vendas"], "nota": "só as do mês"},
+  {"t": 18.0, "fracao": ["R$ 420", "10"], "resultado": "42"}]}]
+```
+
+- `t` e `ate`: quando o cartão entra e sai (mínimo 1,5 s). Cada passo troca o conteúdo no seu `t`; o que se repete do passo anterior fica parado. Ponha o `t` do passo no momento em que a pessoa diz aquilo.
+- Passo com `linhas` (1 ou 2) ou com `fracao` (em cima e embaixo; `""` deixa vazio). `nota` é a linha pequena embaixo da fração; `resultado` entra à direita, depois do sinal de igual.
+- O vídeo desce o corte inteiro para abrir espaço acima da cabeça, e o topo é completado com a própria parede. Se a cabeça estiver colada na borda, o comando para e pede a base mais aberta (`"enquadramento": {"folga": 1.3}`). Parede com desenho, quadro ou texto perto do topo aparece espelhada: confira na folha da prévia.
+- Não combina com `titulo`. Cartão e B-roll cobrem a imagem inteira, então o cartão atrás some enquanto eles estão na tela.
+- O recorte da pessoa é feito no próprio Mac, pelo sistema, e fica no cache de quadros. Na primeira vez ele é compilado e precisa das ferramentas da Apple (`xcode-select --install`).
+
 ## Estilo laranja (mesmo fluxo, outro edicao.json)
 
 O estilo vem de `iniciar --estilo laranja` ou do campo `"estilo": "laranja"` do perfil; fica guardado no projeto. O motor e a checagem são os mesmos. Muda o `edicao.json`:

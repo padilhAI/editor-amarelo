@@ -182,14 +182,22 @@ function buildCaps() {
 const shiftLock = L => ({ ...L, t0: shift(L.t0), t1: shift(L.t1), tb: L.tb != null ? shift(L.tb) : undefined, tbot: L.tbot != null ? shift(L.tbot) : undefined, tcheck: L.tcheck != null ? shift(L.tcheck) : undefined });
 const shiftCard = C => ({ ...C, t0: shift(C.t0), t1: shift(C.t1), states: C.states.map(s => ({ ...s, t: shift(s.t), lines: s.lines.map(l => ({ ...l })) })) });
 
+// Cartão atrás da cabeça: as máscaras e a descida do vídeo vêm do cache (garantir_recorte, no amarelo.py).
+let atras = null;
+if (plan.atras?.length) {
+  const m = JSON.parse(fs.readFileSync(path.join(work, 'pessoa', 'medida.json'), 'utf8'));
+  atras = { vidY: m.vidY, faixa: m.faixa, trechos: m.trechos, pat: pathToFileURL(path.join(work, 'pessoa')).href + '/%05d.png',
+    cartoes: plan.atras.map(c => ({ t0: shift(c.t0), t1: shift(c.t1), passos: c.passos.map(p => ({ ...p, t: shift(p.t) })) })) };
+}
 const page_plan = {
+  atras,
   style: plan.style, destaque: plan.destaque, fps, nbase, basePat: pathToFileURL(path.join(work, 'base')).href + '/%05d.jpg',
   brolls, pics, cuts, zooms,
   pauses: pauses.map(p => ({ at: shift(p.at) - p.dur, dur: p.dur })),
   caps: buildCaps(), locks: LOCKS.map(shiftLock), cards: CARDS.map(shiftCard),
   fx: FX.map(f => ({ ...f, t: shift(f.t) })), fadeout: plan.fadeout != null ? shift(plan.fadeout) : null,
   // formato com título: faixa fixa no topo, vídeo deslocado, legenda e blocos mais abaixo, legenda grossa, convite no fim
-  titulo: plan.titulo || null, tituloY: plan.tituloY || null, vidY: plan.vidY || 0, capY: plan.capY || null, textY: plan.textY || null,
+  titulo: plan.titulo || null, tituloY: plan.tituloY || null, vidY: atras?.vidY ?? (plan.vidY || 0), capY: plan.capY || null, textY: plan.textY || null,
   capGrossa: !!plan.capGrossa,
   cta: plan.cta ? { ...plan.cta, t0: shift(plan.cta.t0) } : null,
 };

@@ -31,6 +31,12 @@ html,body{margin:0;padding:0;background:#000}
   background:linear-gradient(160deg,#ffbe6e 0%,#ff7f1a 45%,#d95400 100%);
   box-shadow:inset 0 6px 10px rgba(255,255,255,.45),inset 0 -8px 14px rgba(90,30,0,.45),0 10px 30px rgba(0,0,0,.45),0 0 40px rgba(255,130,30,.4)}
 .check svg{position:absolute;left:18%;top:18%;width:64%;height:64%}
+/* cartão atrás da cabeça: parede espelhada no topo, cartão por cima do vídeo e a pessoa recortada por cima do cartão */
+#parede{position:absolute;left:-40px;top:-40px;display:none}   /* 40 px de sobra: o desfoque escurece a borda, que fica fora da tela ou atrás do vídeo */
+#atras{position:absolute;left:70px;top:205px;width:940px;height:510px;border-radius:32px;background:rgba(20,20,21,.88);display:none;overflow:hidden}
+#atras .x{position:absolute;white-space:nowrap;color:#f6f6f6;font-family:Mont;font-weight:600;letter-spacing:-0.03em;line-height:1;transform:translate(-50%,-50%)}
+#atras .tr{position:absolute;height:3px;border-radius:2px;background:rgba(246,246,246,.6);transform:translateX(-50%)}
+#pessoa{display:none}
 /* formato com título: faixa fixa no topo do vídeo e convite para comentar no fim */
 #titulo{position:absolute;left:0;width:1080px;top:262px;display:none;text-align:center;pointer-events:none}
 #titulo .tbox{display:inline-block;background:rgba(10,6,3,.92);border-radius:26px;padding:20px 38px 24px;box-shadow:0 14px 40px rgba(0,0,0,.55);border:3px solid #ff8c1a}
@@ -45,7 +51,10 @@ html,body{margin:0;padding:0;background:#000}
 #cta .cs{display:block;font-family:Mont;font-weight:700;font-size:36px;line-height:1.15;letter-spacing:-0.02em;color:#140800;white-space:nowrap}
 </style></head>
 <body><div id="stage">
+  <canvas id="parede" width="1160"></canvas>
   <img id="vid" class="full">
+  <div id="atras"></div>
+  <canvas id="pessoa" class="full" width="1080" height="1920"></canvas>
   <div id="pipwrap" class="full"><div id="pipbox"><img id="pipimg"></div></div>
   <div id="splitwrap" class="full"><img id="splittop"><img id="splitbot"><div id="splitline"></div></div>
   <div id="card" class="full"><div id="ctext"></div></div>
@@ -262,6 +271,59 @@ function drawCard(C,t){
   }
 }
 
+// ---------- cartão atrás da cabeça ----------
+// Cada passo vira uma lista de elementos com posição fixa; o que se repete no passo seguinte não anima de novo.
+function itensAtras(p){
+  if(p.linhas) return p.linhas.map((x,i)=>({x,cx:470,cy:p.linhas.length>1?115+80*i:155,s:62,w:860}));
+  const r=!!p.resultado||p.lado, cx=r?270:470, w=r?400:860, out=[];
+  if(p.fracao[0]) out.push({x:p.fracao[0],cx,cy:92,s:60,w});
+  if(p.fracao[1]) out.push({x:p.fracao[1],cx,cy:190,s:60,w},{tr:1,cx,cy:140,w:r?380:540});
+  if(p.nota) out.push({x:p.nota,cx,cy:250,s:36,w,o:.8});
+  if(p.resultado) out.push({x:'=',cx:530,cy:141,s:80,w:80,o:.75},{x:p.resultado,cx:725,cy:140,s:112,w:330});
+  return out;
+}
+function buildAtras(C){
+  // a fração que vai ganhar resultado já nasce à esquerda, para não pular de lugar quando ele entra
+  C.passos.forEach((p,i)=>{ if(p.fracao&&!p.resultado) for(const q of C.passos.slice(i+1)){ if(!q.fracao) break; if(q.resultado){ p.lado=q.fracao.every((x,k)=>x===p.fracao[k]||!p.fracao[k]); break; } } });
+  const box=document.getElementById('atras'), els=new Map(); box.style.display='block';
+  C.passos.forEach((p,i)=>{ const fim=C.passos[i+1]?.t??1e9;
+    for(const it of itensAtras(p)){ const k=JSON.stringify(it), a=els.get(k);
+      if(a&&a.t1===p.t){ a.t1=fim; continue; }
+      const el=document.createElement('div'); el.style.left=it.cx+'px'; el.style.top=it.cy+'px'; el.style.opacity=0;
+      if(it.tr){ el.className='tr'; el.style.width=it.w+'px'; } else { el.className='x'; el.textContent=it.x; if(it.s>100) el.style.fontWeight=700; }
+      box.appendChild(el); if(!it.tr) fit(el,it.w,it.s);
+      els.set(k,{el,t0:p.t,t1:fim,o:it.o??1}); } });
+  box.style.display='none';
+  return {C,els:[...els.values()]};
+}
+const IMGS=new Map();
+function imagem(url){ if(!IMGS.has(url)){ if(IMGS.size>6) IMGS.delete(IMGS.keys().next().value); const i=new Image(); i.src=url; IMGS.set(url,i.decode().then(()=>i)); } return IMGS.get(url); }
+async function drawAtras(t,n,url,visivel){
+  const A=S.plan.atras; if(!A) return;
+  const vid=document.getElementById('vid'), par=document.getElementById('parede'), box=document.getElementById('atras'), pes=document.getElementById('pessoa');
+  box.style.display=pes.style.display=par.style.display='none';
+  if(!visivel) return;
+  const q=await imagem(url), M=40, p=par.getContext('2d');
+  if(A.vidY){
+    p.setTransform(1,0,0,1,0,0); p.drawImage(q,0,0,q.width,4,0,0,1160,par.height);           // fundo da sobra
+    const esc=Math.max(A.vidY/A.faixa,1), src=q.height/1920;
+    for(const [x,w] of [[0,1160],[M,1080]]){                                                  // esticada por baixo cobre as laterais
+      p.setTransform(1,0,0,-1,0,M+A.vidY); p.drawImage(q,0,0,q.width,(A.vidY+M)/esc*src,x,0,w,A.vidY+M);
+      p.setTransform(1,0,0,1,0,0); p.drawImage(q,0,0,q.width,M*src,x,M+A.vidY,w,M); }
+    par.style.display='block'; par.style.filter=vid.style.filter+' blur(5px)'; par.style.transform=vid.style.transform;
+    const [ox,oy]=getComputedStyle(vid).transformOrigin.split(' ').map(parseFloat); par.style.transformOrigin=`${ox+M}px ${oy+A.vidY+M}px`;
+  }
+  const o=S.atras.find(o=>t>=o.C.t0&&t<o.C.t1);
+  for(const x of S.atras) for(const e of x.els) e.el.style.display=x===o?'block':'none';
+  if(!o||!A.trechos.some(([a,b])=>n>=a&&n<=b)) return;
+  const k=eo((t-o.C.t0)/0.45)*clamp((o.C.t1-t)/0.25);
+  box.style.display='block'; box.style.opacity=k; box.style.transform=`translateY(${(18*(1-k)).toFixed(1)}px)`;
+  for(const e of o.els) e.el.style.opacity=e.o*eo((t-e.t0)/0.35)*(1-clamp((t-e.t1)/0.2));
+  const m=await imagem(A.pat.replace('%05d',String(n).padStart(5,'0')));
+  const g=pes.getContext('2d'); g.globalCompositeOperation='copy'; g.drawImage(m,0,0,1080,1920); g.globalCompositeOperation='source-in'; g.drawImage(q,0,0,1080,1920);
+  pes.style.display='block'; pes.style.transformOrigin=vid.style.transformOrigin; pes.style.transform=vid.style.transform; pes.style.filter=vid.style.filter;
+}
+
 // ---------- fx ----------
 let noiseURL=null;
 function makeNoise(){const c=document.createElement('canvas');c.width=540;c.height=960;const g=c.getContext('2d');
@@ -327,6 +389,9 @@ window.setup=async function(plan){
   if(plan.titulo){ const te=document.getElementById('titulo'); if(plan.style==='amarelo') te.classList.add('amarelo'); if(plan.tituloY) te.style.top=plan.tituloY+'px';
     faixa('#titulo .tbox',plan.titulo.map(l=>({text:l.text,cls:'tl'+(l.acc?' acc':'')})),900); te.style.display='block'; }
   if(plan.cta){ if(plan.style==='amarelo') document.getElementById('cta').classList.add('amarelo'); faixa('#cta .cbox',plan.cta.lines,900); }
+  if(plan.atras){ const {vidY,cartoes}=plan.atras;
+    document.getElementById('pessoa').style.top=vidY+'px'; document.getElementById('parede').height=vidY+80;
+    S.atras=cartoes.map(buildAtras); }
   S.locks=(plan.locks||[]).map(buildLock);
   S.cards=(plan.cards||[]).map(buildCard);
   return true;
@@ -371,6 +436,8 @@ window.renderFrame=async function(t){
     filt+=pull.blur>0.05?` blur(${pull.blur.toFixed(2)}px)`:'';
   }
   vid.style.filter=filt+vf;
+  const nb=Math.min(P.nbase,Math.max(1,Math.round(bt*fps)+1));
+  await drawAtras(t,nb,P.basePat.replace('%05d',String(nb).padStart(5,'0')),!black&&!pic);
   // textos
   let busy=false;
   for(const o of S.locks) busy=drawLock(o,t)||busy;
@@ -392,7 +459,7 @@ window.visibleText=function(){
   const walk=(el,op)=>{
     const cs=getComputedStyle(el);
     if(cs.display==='none'||cs.visibility==='hidden') return;
-    if(el.id==='titulo'||el.id==='cta') return;   // não são fala: ficam fora da conferência palavra a palavra
+    if(el.id==='titulo'||el.id==='cta'||el.id==='atras') return;   // não são fala: ficam fora da conferência palavra a palavra
     const o=op*parseFloat(cs.opacity||1);
     for(const n of el.childNodes){
       if(n.nodeType===3){ if(o>0.5&&n.textContent.trim()) out.push(n.textContent); }

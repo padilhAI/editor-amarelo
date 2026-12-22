@@ -65,6 +65,9 @@ PASTAS_SEM_REGRA_DE_ABERTURA = ('STORIES',)
 # a cabeça (fica uma tarja preta no topo, zona que a interface das redes já cobre); a legenda e os blocos descem junto.
 TITULO_PALAVRAS, TITULO_LINHAS = 6, 2
 TITULO_LETRAS = 20   # por linha; acima disso o motor encolhe a letra para caber
+ATRAS_TEXTO = (250, 486)      # faixa do texto do cartão atrás da cabeça: do limite seguro de cima até o topo da cabeça
+ATRAS_CABECA = 500            # onde o topo da cabeça tem de ficar, em px, para o texto caber acima dela
+ATRAS_TOPO_MIN = 60           # com a cabeça mais perto da borda que isto, não há parede para estender
 FORMATO_TITULO = {'vidY': 250, 'capY': 1330, 'textY': 1390}   # px no quadro de 1080x1920
 CONVITE_CAP_Y = 1250   # com o convite na tela, a legenda sobe para não encostar nele
 CONVITE_MINIMO = 2.0   # s que o convite precisa ficar na tela
@@ -1219,6 +1222,69 @@ def extrair_quadros(pr, key):
             pass
 
 
+def exe_pessoa():
+    """Compila uma vez o recorte de pessoa (motor/pessoa.swift). Usa o Vision, que só existe no macOS."""
+    if sys.platform != 'darwin':
+        die('o cartão atrás da cabeça ("atras") só funciona no macOS: o recorte da pessoa usa o Vision, do sistema')
+    fonte = motor() / 'pessoa.swift'
+    bin_ = CASA / 'cache' / ('pessoa-' + hashlib.md5(fonte.read_bytes()).hexdigest()[:10])
+    if not bin_.is_file():
+        bin_.parent.mkdir(parents=True, exist_ok=True)
+        tmp = bin_.with_name(bin_.name + '.tmp-%d' % os.getpid())
+        r = subprocess.run(['/usr/bin/xcrun', 'swiftc', '-O', str(fonte), '-o', str(tmp)], capture_output=True, text=True)
+        if r.returncode != 0:
+            die('não consegui compilar o recorte de pessoa. Ele precisa das ferramentas da Apple: rode "xcode-select --install".\n' + r.stderr[-600:])
+        os.replace(str(tmp), str(bin_))
+    return bin_
+
+
+def descida(topo):
+    """Quanto o vídeo desce (px) para a cabeça ficar abaixo do texto do cartão, e a altura da faixa de parede limpa acima
+    dela, que é espelhada e esticada para completar o topo. None = cabeça colada na borda, não dá para estender."""
+    if topo < ATRAS_TOPO_MIN:
+        return None
+    return {'vidY': max(0, ATRAS_CABECA - topo), 'faixa': min(160, topo - 20)}
+
+
+def garantir_recorte(pr, key, plano):
+    """Máscaras da pessoa para os trechos com cartão atrás, no cache de quadros do corte (o motor lê de lá)."""
+    if not plano.get('atras'):
+        return
+    base = Path(plano['base'])
+    d = pr.T / 'quadros' / key / 'pessoa'
+    n, dur = len(jpgs(pr.T / 'quadros' / key / 'base')), probe(str(base))[0]['duration']
+    fps = n / dur
+    trechos = [[max(1, int(c['t0'] * fps) - 1), min(n, int(c['t1'] * fps) + 3)] for c in plano['atras']]
+    st = base.stat()
+    carimbo = {'base': [st.st_size, int(st.st_mtime)], 'trechos': trechos}
+    mf = d / 'medida.json'
+    if mf.is_file() and all(jload(mf).get(k) == v for k, v in carimbo.items()):
+        return
+    shutil.rmtree(d, ignore_errors=True)
+    d.mkdir(parents=True)
+    t0, bruto = time.time(), d / 'mascara.gray'
+    r = subprocess.run([str(exe_pessoa()), str(base), str(bruto), ','.join('%d-%d' % (a, b) for a, b in trechos)], capture_output=True, text=True)
+    if r.returncode != 0:
+        die('[%s] o recorte da pessoa falhou: %s' % (key, r.stderr[-600:]))
+    linhas = [tuple(int(x) for x in l.split()) for l in r.stdout.split('\n') if l.strip()]
+    med = descida(min(t for _, t in linhas))
+    if not med:
+        die('[%s] "atras": a cabeça chega a %d px da borda de cima e não sobra parede para o cartão. Abra o close deste corte no '
+            'cortes.json ("enquadramento": {"folga": 1.3}), rode "cortar" e "base" e tente de novo' % (key, min(t for _, t in linhas)))
+    gravados = [q for q, _ in linhas if any(a <= q <= b for a, b in trechos)]
+    run([exe('ffmpeg'), '-nostdin', '-v', 'error', '-f', 'rawvideo', '-pix_fmt', 'gray', '-s', '1080x1920', '-r', '30', '-i', bruto,
+         '-vf', 'split[a][b];[a]lutyuv=y=255[w];[w][b]alphamerge,format=ya8', '-fps_mode', 'passthrough', d / '%05d.png'])
+    bruto.unlink()
+    sem_appledouble(d)
+    for i, q in reversed(list(enumerate(gravados, 1))):   # do fim para o começo: o número do quadro nunca é menor que a ordem
+        if i != q:
+            os.replace(str(d / ('%05d.png' % i)), str(d / ('%05d.png' % q)))
+    if len(list(d.glob('[0-9]*.png'))) != len(gravados):
+        die('[%s] o recorte da pessoa saiu com número de quadros errado' % key)
+    jsave(mf, dict(carimbo, **med))
+    print('recorte da pessoa ok %s: %d quadros em %.0f s; o vídeo desce %d px' % (key, len(gravados), time.time() - t0, med['vidY']))
+
+
 def folha(imagens, saida, cols, w=270, h=480):
     """Folha de contato a partir de imagens soltas."""
     imagens = [str(x) for x in imagens]
@@ -1572,6 +1638,42 @@ def broll_extracao(arq, de, dur, foto=False, tela='cheia', cx=None, cy=None):
     return {'entrada': entrada, 'vf': vf}
 
 
+def montar_atras(lista, dur):
+    """Cartão entre a pessoa e o fundo ("atras" no edicao.json). Devolve (cartões do plano, erros). O texto é apoio (fórmula,
+    número, nome do conceito): não precisa ser a fala exata, porque a legenda corrida continua mostrando toda palavra."""
+    out, erros = [], []
+    for n, c in enumerate(lista or []):
+        nome = 'cartão atrás %d' % (n + 1)
+        try:
+            t0, t1, passos = float(c['t']), min(float(c['ate']), dur), c['passos']
+            tempos = [float(s.get('t', t0)) for s in passos]
+        except (KeyError, TypeError, ValueError, AttributeError):
+            erros.append('%s: use {"t": início, "ate": fim, "passos": [{"t": …, "linhas": ["…"]} ou {"t": …, "fracao": ["em cima", "embaixo"], '
+                         '"nota": "…", "resultado": "…"}]}' % nome)
+            continue
+        if not passos or not (0 <= t0 and t1 - t0 >= 1.5):
+            erros.append('%s: precisa de ao menos um passo e de 1,5 s na tela (veio %.1f–%.1f s)' % (nome, t0, t1))
+            continue
+        if tempos != sorted(tempos) or tempos[0] < t0 or tempos[-1] > t1 - 0.5:
+            erros.append('%s: os passos entram em ordem, entre "t" e meio segundo antes de "ate"' % nome)
+            continue
+        if out and t0 < out[-1]['t1']:
+            erros.append('%s: começa antes de o anterior sair (%.1f s)' % (nome, out[-1]['t1']))
+            continue
+        novos = []
+        for s, t in zip(passos, tempos):
+            linhas, fracao = s.get('linhas'), s.get('fracao')
+            if bool(linhas) == bool(fracao) or (linhas and not 1 <= len(linhas) <= 2) or (fracao and len(fracao) != 2):
+                erros.append('%s, passo de %.1f s: use "linhas" (1 ou 2) ou "fracao" (exatamente 2: em cima e embaixo; "" deixa vazio)' % (nome, t))
+                continue
+            if linhas and (s.get('nota') or s.get('resultado')):
+                erros.append('%s, passo de %.1f s: "nota" e "resultado" acompanham a "fracao"' % (nome, t))
+                continue
+            novos.append(dict({'t': t}, **{k: s[k] for k in ('linhas', 'fracao', 'nota', 'resultado') if s.get(k)}))
+        out.append({'t0': t0, 't1': t1, 'passos': novos})
+    return out, erros
+
+
 def montar_plano(pr, ed, pk):
     """Devolve (plano, erros, avisos, tempos_de_previa). Reproduz o alinhamento do motor para acusar texto que não bate."""
     erros, avisos, marcas = [], [], []
@@ -1785,7 +1887,17 @@ def montar_plano(pr, ed, pk):
             fx.append({'t': t, 'kind': 'paper'})
         marcas.append((round((t + ate) / 2, 2), 'broll'))
     faixas += faixas_br   # no laranja, imagem também é destaque
-    if not locks and not cards:
+    atras, erros_atras = montar_atras(ed.get('atras'), dur)
+    erros += erros_atras
+    if atras and ed.get('titulo'):
+        erros.append('"atras" e "titulo" ocupam o mesmo lugar no topo; use só um deles')
+    for c in atras:
+        for s in c['passos']:
+            faixas.append((s['t'], s['t'] + 0.5))
+            marcas.append((round(min(c['t1'] - 0.1, s['t'] + 0.7), 2), 'atras'))
+        if any(c['t0'] < x['t0'] + 1.0 and x['t0'] < c['t1'] for x in cards) or any(c['t0'] < y and x < c['t1'] for x, y in faixas_br):
+            avisos.append('cartão atrás da cabeça %.1f–%.1f s encosta num cartão ou B-roll, que cobre a imagem; ele some nesse trecho' % (c['t0'], c['t1']))
+    if not locks and not cards and not atras:
         erros.append('edição sem nenhum bloco nem cartão')
     if ed.get('pasta', 'REELS') not in PASTAS_SEM_REGRA_DE_ABERTURA:
         nivel, msg = julgar_abertura(pk['words'])
@@ -1808,6 +1920,9 @@ def montar_plano(pr, ed, pk):
              'audioFonte': str(pr.T / ('audio-fonte-%s.wav' % fid)), 'qaDir': str(pr.T / 'qa'), 'lufs': LUFS_ALVO}
     if brolls:
         plano['brolls'], plano['pics'] = brolls, pics
+    if atras:   # o vídeo desce para abrir espaço acima da cabeça; o quanto sai da medida do recorte (garantir_recorte)
+        plano['atras'] = atras
+        plano.update({k: v for k, v in FORMATO_TITULO.items() if k in ('capY', 'textY')})
     destaque = pr.perfil.get('destaque')
     if destaque:   # cor da identidade de quem fala (perfil): cartões, linha da tela dividida, título e convite
         if re.fullmatch(r'#[0-9a-fA-F]{6}', str(destaque)):
@@ -1919,6 +2034,7 @@ def cmd_previa(a):
     for key, (plano, tempos) in planos.items():
         garantir_base(pr, key)
         extrair_quadros(pr, key)
+        garantir_recorte(pr, key, plano)
         pdir = pr.T / 'quadros' / key / 'preview'
         shutil.rmtree(pdir, ignore_errors=True)
         t0 = time.time()
@@ -2191,6 +2307,7 @@ def cmd_finalizar(a):
     for key, (plano, _) in planos.items():
         garantir_base(pr, key)
         extrair_quadros(pr, key)
+        garantir_recorte(pr, key, plano)
         Path(plano['out']).parent.mkdir(parents=True, exist_ok=True)
         ant = entregas.get(key)
         if isinstance(ant, str):
