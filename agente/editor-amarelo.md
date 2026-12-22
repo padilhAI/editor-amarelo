@@ -165,8 +165,8 @@ Use quando o pedido, o perfil (`"titulo_fixo": true`) ou os aprendizados pedirem
 
 ### Cartão atrás da cabeça (os dois estilos, só no macOS)
 
-Use só em corte que explica uma fórmula ou faz uma conta com número, no máximo um por corte, e nunca junto com `titulo`. Formato no manual, seção "Cartão atrás da cabeça".
-- `"atras": [{"t": 0.3, "ate": 12.0, "passos": [{"t": 0.3, "linhas": ["Preço médio"]}, {"t": 4.1, "fracao": ["Receita", "Vendas"], "resultado": "42"}]}]`: cada passo entra na hora em que a pessoa diz aquilo. Número e termo iguais aos da fala; não faça conta que ela não fez.
+**O normal é não usar.** Só entra se a pessoa faz uma conta ou explica uma fórmula que não dá para acompanhar só ouvindo; número solto, lista ou conceito vai em bloco ou fica na legenda. Enquanto ele está na tela não há legenda nem outro destaque: ponha só no trecho da conta (até 10 s), um por corte, e nunca com `titulo`. Formato no manual, seção "Cartão atrás da cabeça".
+- `"atras": [{"t": 9.3, "ate": 18.0, "passos": [{"t": 9.3, "fracao": ["Receita", "Vendas"]}, {"t": 15.0, "fracao": ["R$ 420", "10"], "resultado": "42"}]}]`: cada passo entra na hora em que a pessoa diz aquilo. Número e termo iguais aos da fala; não faça conta que ela não fez.
 - Confira na folha da prévia: texto inteiro acima do cabelo, recorte limpo, parede do topo sem emenda.
 
 ### Se o estilo for laranja

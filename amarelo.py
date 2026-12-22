@@ -67,6 +67,7 @@ TITULO_PALAVRAS, TITULO_LINHAS = 6, 2
 TITULO_LETRAS = 20   # por linha; acima disso o motor encolhe a letra para caber
 ATRAS_TEXTO = (250, 486)      # faixa do texto do cartão atrás da cabeça: do limite seguro de cima até o topo da cabeça
 ATRAS_CABECA = 500            # onde o topo da cabeça tem de ficar, em px, para o texto caber acima dela
+ATRAS_MAX = 10                # segundos: enquanto o cartão está na tela não há legenda
 ATRAS_TOPO_MIN = 60           # com a cabeça mais perto da borda que isto, não há parede para estender
 FORMATO_TITULO = {'vidY': 250, 'capY': 1330, 'textY': 1390}   # px no quadro de 1080x1920
 CONVITE_CAP_Y = 1250   # com o convite na tela, a legenda sobe para não encostar nele
@@ -1640,8 +1641,10 @@ def broll_extracao(arq, de, dur, foto=False, tela='cheia', cx=None, cy=None):
 
 def montar_atras(lista, dur):
     """Cartão entre a pessoa e o fundo ("atras" no edicao.json). Devolve (cartões do plano, erros). O texto é apoio (fórmula,
-    número, nome do conceito): não precisa ser a fala exata, porque a legenda corrida continua mostrando toda palavra."""
+    número): não precisa ser a fala exata. Enquanto ele está na tela não há legenda, então só entra onde há conta a mostrar."""
     out, erros = [], []
+    if len(lista or []) > 1:
+        erros.append('"atras": no máximo um cartão atrás da cabeça por corte (vieram %d)' % len(lista))
     for n, c in enumerate(lista or []):
         nome = 'cartão atrás %d' % (n + 1)
         try:
@@ -1657,8 +1660,8 @@ def montar_atras(lista, dur):
         if tempos != sorted(tempos) or tempos[0] < t0 or tempos[-1] > t1 - 0.5:
             erros.append('%s: os passos entram em ordem, entre "t" e meio segundo antes de "ate"' % nome)
             continue
-        if out and t0 < out[-1]['t1']:
-            erros.append('%s: começa antes de o anterior sair (%.1f s)' % (nome, out[-1]['t1']))
+        if not any(s.get('fracao') for s in passos):
+            erros.append('%s: sem "fracao" não há conta nem fórmula para mostrar; use bloco ou só a legenda' % nome)
             continue
         novos = []
         for s, t in zip(passos, tempos):
@@ -1892,11 +1895,14 @@ def montar_plano(pr, ed, pk):
     if atras and ed.get('titulo'):
         erros.append('"atras" e "titulo" ocupam o mesmo lugar no topo; use só um deles')
     for c in atras:
+        junto = [x for x, y in faixas + [(k['t0'], k['t0'] + 1.0) for k in cards] if x < c['t1'] and c['t0'] < y]
+        if junto:
+            erros.append('cartão atrás da cabeça %.1f–%.1f s: ele fica sozinho na tela; tire o bloco, cartão ou B-roll de %.1f s' % (c['t0'], c['t1'], min(junto)))
+        if c['t1'] - c['t0'] > ATRAS_MAX:
+            avisos.append('cartão atrás da cabeça: %.1f s sem legenda; deixe só o trecho da conta (até %d s)' % (c['t1'] - c['t0'], ATRAS_MAX))
+        faixas.append((c['t0'], c['t1']))
         for s in c['passos']:
-            faixas.append((s['t'], s['t'] + 0.5))
             marcas.append((round(min(c['t1'] - 0.1, s['t'] + 0.7), 2), 'atras'))
-        if any(c['t0'] < x['t0'] + 1.0 and x['t0'] < c['t1'] for x in cards) or any(c['t0'] < y and x < c['t1'] for x, y in faixas_br):
-            avisos.append('cartão atrás da cabeça %.1f–%.1f s encosta num cartão ou B-roll, que cobre a imagem; ele some nesse trecho' % (c['t0'], c['t1']))
     if not locks and not cards and not atras:
         erros.append('edição sem nenhum bloco nem cartão')
     if ed.get('pasta', 'REELS') not in PASTAS_SEM_REGRA_DE_ABERTURA:

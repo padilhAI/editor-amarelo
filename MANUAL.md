@@ -98,20 +98,19 @@ Tempos = **tempo do corte** (os que o `cortar`/`falas` mostram). Servem só para
 
 ## Cartão atrás da cabeça (os dois estilos, só no macOS)
 
-Um cartão escuro entre a pessoa e a parede: a cabeça passa na frente dele e o texto fica acima. Serve para corte que explica um número ou uma fórmula. O texto é apoio, não precisa ser a fala exata, e a legenda corrida continua embaixo.
+Um cartão escuro entre a pessoa e a parede: a cabeça passa na frente dele e o texto fica acima. **O normal é não usar.** Só entra quando a pessoa faz uma conta ou explica uma fórmula que não dá para acompanhar só ouvindo. Enquanto ele está na tela **não há legenda**: o cartão é o único texto. Por isso ele fica só no trecho da conta, e a legenda corrida volta quando ele sai. O texto não precisa ser a fala exata.
 
 ```json
-"atras": [{"t": 0.3, "ate": 23.0, "passos": [
-  {"t": 0.3,  "linhas": ["Preço", "médio"]},
-  {"t": 3.5,  "fracao": ["Receita", ""]},
-  {"t": 6.2,  "fracao": ["Receita", "Vendas"], "nota": "só as do mês"},
-  {"t": 18.0, "fracao": ["R$ 420", "10"], "resultado": "42"}]}]
+"atras": [{"t": 9.3, "ate": 18.0, "passos": [
+  {"t": 9.3,  "fracao": ["Receita", "Vendas"], "nota": "só as do mês"},
+  {"t": 12.2, "fracao": ["R$ 420", "10"]},
+  {"t": 15.0, "fracao": ["R$ 420", "10"], "resultado": "42"}]}]
 ```
 
-- `t` e `ate`: quando o cartão entra e sai (mínimo 1,5 s). Cada passo troca o conteúdo no seu `t`; o que se repete do passo anterior fica parado. Ponha o `t` do passo no momento em que a pessoa diz aquilo.
-- Passo com `linhas` (1 ou 2) ou com `fracao` (em cima e embaixo; `""` deixa vazio). `nota` é a linha pequena embaixo da fração; `resultado` entra à direita, depois do sinal de igual.
+- `t` e `ate`: quando o cartão entra e sai (mínimo 1,5 s; acima de 10 s sai um aviso). Um cartão por corte. Cada passo troca o conteúdo no seu `t`; o que se repete do passo anterior fica parado. Ponha o `t` do passo no momento em que a pessoa diz aquilo.
+- Passo com `linhas` (1 ou 2) ou com `fracao` (em cima e embaixo; `""` deixa vazio). `nota` é a linha pequena embaixo da fração; `resultado` entra à direita, depois do sinal de igual. Pelo menos um passo tem de ter `fracao`: sem conta, use bloco ou só a legenda.
 - O vídeo desce o corte inteiro para abrir espaço acima da cabeça, e o topo é completado com a própria parede. Se a cabeça estiver colada na borda, o comando para e pede a base mais aberta (`"enquadramento": {"folga": 1.3}`). Parede com desenho, quadro ou texto perto do topo aparece espelhada: confira na folha da prévia.
-- Não combina com `titulo`. Cartão e B-roll cobrem a imagem inteira, então o cartão atrás some enquanto eles estão na tela.
+- Não combina com `titulo`, e nenhum bloco, cartão ou B-roll pode entrar enquanto ele está na tela. O `finalizar` confere quadro a quadro que nenhum outro texto aparece junto.
 - O recorte da pessoa é feito no próprio Mac, pelo sistema, e fica no cache de quadros. Na primeira vez ele é compilado e precisa das ferramentas da Apple (`xcode-select --install`).
 
 ## Estilo laranja (mesmo fluxo, outro edicao.json)

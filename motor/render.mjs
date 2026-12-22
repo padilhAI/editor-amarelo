@@ -165,10 +165,13 @@ cuts = [...new Set(cuts.map(c => +c.toFixed(3)))].sort((a, b) => a - b);
 const FX = (plan.fx || []).map(f => { const f2 = { ...f };
   for (const C of CARDS) { if (Math.abs(f.t - C.old.t0) < 0.12) f2.t = C.t0; else if (Math.abs(f.t - C.old.t1) < 0.12) f2.t = C.t1; } return f2; });
 
+// O cartão atrás da cabeça fica sozinho na tela: palavra dita enquanto ele aparece não vai para a legenda.
+const ATRAS = plan.atras || [];
+for (const w of WORDS) w.atras = ATRAS.some(c => w.end > c.t0 && w.start < c.t1);
 // ---------- legenda corrida: só as palavras que nenhum bloco/cartão mostra ----------
 function buildCaps() {
   if (plan.noCaps) return [];
-  const ws = WORDS.filter(w => !w.rep);
+  const ws = WORDS.filter(w => !w.rep && !w.atras);
   const chunks = []; let cur = null;
   for (let i = 0; i < ws.length; i++) {
     const w = ws[i], prev = ws[i - 1];
@@ -177,7 +180,8 @@ function buildCaps() {
     else { cur.words.push(w); cur.text += ' ' + w.text; cur.end = w.end; }
   }
   // entra 2 quadros antes da palavra e fica até a próxima (ou 0,35 s depois de falada)
-  return chunks.map((c, i) => ({ text: c.text, t0: shift(Math.max(0, c.t0 - 0.1)), t1: shift(Math.min((chunks[i + 1]?.t0 ?? 1e9) - 0.1, c.end + 0.35)) }));
+  const antes = t => Math.max(0, ...ATRAS.filter(c => c.t1 <= t).map(c => c.t1)), depois = t => Math.min(1e9, ...ATRAS.filter(c => c.t0 >= t).map(c => c.t0));
+  return chunks.map((c, i) => ({ text: c.text, t0: shift(Math.max(antes(c.t0), c.t0 - 0.1)), t1: shift(Math.min((chunks[i + 1]?.t0 ?? 1e9) - 0.1, c.end + 0.35, depois(c.end))) }));
 }
 const shiftLock = L => ({ ...L, t0: shift(L.t0), t1: shift(L.t1), tb: L.tb != null ? shift(L.tb) : undefined, tbot: L.tbot != null ? shift(L.tbot) : undefined, tcheck: L.tcheck != null ? shift(L.tcheck) : undefined });
 const shiftCard = C => ({ ...C, t0: shift(C.t0), t1: shift(C.t1), states: C.states.map(s => ({ ...s, t: shift(s.t), lines: s.lines.map(l => ({ ...l })) })) });
@@ -270,13 +274,17 @@ function relatorioQA(partesQA) {
   for (const p of partesQA) for (const [b, t] of p.foraP) if (!fora.has(b.split(' [')[0])) fora.set(b.split(' [')[0], `${t.toFixed(2)}s ${b}`);
   const rep = []; let falta = 0, atraso = 0;
   for (const w of WORDS) {
-    const n = norm(w.text); if (!n) continue;
+    const n = norm(w.text); if (!n || w.atras) continue;
     const a = shift(w.start), b = shift(w.end);
     const fa = Math.max(0, Math.floor((a - 0.12) * fps)), fb = Math.min(nOut - 1, Math.ceil((b + 0.2) * fps));
     const vars = [n, ...Object.keys(SYN).filter(k => SYN[k] === n)];
     let first = -1; for (let f = fa; f <= fb; f++) if (vars.some(v => vis[f].includes(v))) { first = f; break; }
     if (first < 0) { falta++; rep.push(`FALTA  ${a.toFixed(2)}s  "${w.text}"`); continue; }
     const lag = first / fps - a; if (lag > 0.15) { atraso++; rep.push(`ATRASO ${a.toFixed(2)}s  "${w.text}" +${(lag * 1000).toFixed(0)} ms`); }
+  }
+  for (const c of ATRAS) {
+    const a = Math.ceil(shift(c.t0) * fps), b = Math.min(nOut, Math.floor(shift(c.t1) * fps));
+    for (let f = a; f < b; f++) if (vis[f]) { rep.push(`AVISO: texto na tela junto com o cartão atrás da cabeça em ${(f / fps).toFixed(2)}s: "${vis[f]}"`); break; }
   }
   for (const v of fora.values()) rep.push(`FORA DA ÁREA SEGURA ${v}`);
   const qaFile = plan.qaDir ? path.join(plan.qaDir, plan.key + '-checagem.txt') : plan.out.replace(/\.mp4$/, '') + ' - checagem.txt';
