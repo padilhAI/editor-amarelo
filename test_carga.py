@@ -1,6 +1,7 @@
 """base e finalizar não rodam sem --carga; leve = um por vez e prioridade baixa (pedido do dono em 14/12/2026)."""
 import contextlib
 import io
+import os
 import subprocess
 import sys
 import unittest
@@ -47,6 +48,17 @@ class Carga(unittest.TestCase):
         passos = {c.args[0][2]: c.args[0][3:] for c in rodou.call_args_list}
         for cmd in ('base', 'finalizar'):
             self.assertIn('--carga', passos[cmd], cmd)
+
+    def test_o_autoteste_nao_grava_no_registro_do_usuario(self):
+        feito = mock.Mock(returncode=0, stderr='', stdout='reaproveitada picks.json ok base ok prévia ok PRONTO')
+        with mock.patch.object(amarelo, 'run'), mock.patch.object(amarelo.subprocess, 'run', return_value=feito) as rodou, \
+                contextlib.redirect_stdout(io.StringIO()):
+            amarelo.teste_completo()
+        for c in rodou.call_args_list:
+            projeto = Path(c.args[0][c.args[0].index('-p') + 1])
+            with mock.patch.dict(os.environ, c.kwargs['env'], clear=True), \
+                    mock.patch.dict(amarelo.CFG, {'registro_cortes': '/registro/do/usuario.csv'}):
+                self.assertEqual(amarelo.registro_cortes().parent, projeto.parent, c.args[0][2])
 
 
 if __name__ == '__main__':

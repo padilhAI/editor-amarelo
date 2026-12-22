@@ -2268,7 +2268,7 @@ COLUNAS_A_MAO = ['post_link', 'postado_em', 'visualizacoes', 'retencao_3s', 'ref
 
 
 def registro_cortes():
-    return Path(CFG.get('registro_cortes') or (CASA / 'registro-cortes.csv')).expanduser()
+    return Path(os.environ.get('AMARELO_REGISTRO_CORTES') or CFG.get('registro_cortes') or (CASA / 'registro-cortes.csv')).expanduser()
 
 
 def registrar_corte(pr, key, out, ok, dur):
@@ -2961,7 +2961,8 @@ def teste_completo(manter=False, estilo='amarelo'):
     def passo(nome, args, espera):
         t = time.time()
         r = subprocess.run(eu + args, capture_output=True, text=True, encoding='utf-8', errors='replace',
-                           env=dict(os.environ, PYTHONIOENCODING='utf-8'))
+                           env=dict(os.environ, PYTHONIOENCODING='utf-8',
+                                    AMARELO_REGISTRO_CORTES=str(d / 'registro-cortes.csv')))   # não é entrega: fica fora do registro do usuário
         ok = r.returncode == 0 and espera in r.stdout
         print('  %-5s %-10s %.0f s' % ('ok' if ok else 'FALHA', nome, time.time() - t), flush=True)
         if not ok:
