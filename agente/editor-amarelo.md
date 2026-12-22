@@ -163,6 +163,12 @@ Use quando o pedido, o perfil (`"titulo_fixo": true`) ou os aprendizados pedirem
 - Com título, a legenda sai grossa e o vídeo desce para a faixa não cobrir a cabeça. Confira na folha da prévia que a faixa não encosta no cabelo; se encostar, peça a base mais aberta (`"enquadramento": {"folga": 1.3}` nesse corte do `cortes.json`, depois `cortar` e `base`).
 - `"convite": {"pergunta": "A PERGUNTA?", "t": 31.5}`: faixa com a pergunta e "Comenta aqui embaixo" nos últimos segundos (sem `t`, os últimos 5 s). Só depois do último bloco ou cartão; a pergunta é sobre a ideia do corte e cabe numa linha.
 
+### Cartão atrás da cabeça (os dois estilos, só no macOS)
+
+**O normal é não usar.** Só entra se a pessoa faz uma conta ou explica uma fórmula que não dá para acompanhar só ouvindo; número solto, lista ou conceito vai em bloco ou fica na legenda. Enquanto ele está na tela não há legenda nem outro destaque: ponha só no trecho da conta (até 10 s), um por corte, e nunca com `titulo`. Formato no manual, seção "Cartão atrás da cabeça".
+- `"atras": [{"t": 9.3, "ate": 18.0, "passos": [{"t": 9.3, "fracao": ["Receita", "Vendas"]}, {"t": 15.0, "fracao": ["R$ 420", "10"], "resultado": "42"}]}]`: cada passo entra na hora em que a pessoa diz aquilo. Número e termo iguais aos da fala; não faça conta que ela não fez.
+- Confira na folha da prévia: texto inteiro acima do cabelo, recorte limpo, parede do topo sem emenda.
+
 ### Se o estilo for laranja
 
 O `iniciar` mostra `estilo: laranja` quando o pedido ou o perfil pede esse estilo (sem pedido, é o amarelo). Mesmo fluxo e mesma regra das palavras exatas; mudam as peças (formato completo no manual, seção "Estilo laranja"):
