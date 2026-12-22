@@ -2989,7 +2989,7 @@ def teste_completo(manter=False, estilo='amarelo'):
     jsave(P / '_trabalho' / 'cortes.json', [{'key': 'teste', 'title': 'Teste de instalação',
                                              'spans': [{'a': 0.4, 'de': 'Este é um teste', 'ate': 'certo por aqui.'}]}])
     passo('cortar', ['cortar', '-p', str(P)], 'picks.json ok')
-    passo('base', ['base', '-p', str(P)], 'base ok')
+    passo('base', ['base', '-p', str(P), '--carga', 'leve'], 'base ok')
     if estilo == 'laranja':   # B-roll de outro arquivo, com imagem bem diferente da fonte, para a folha provar que ele entrou
         broll = d / 'broll-teste.mp4'
         run(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'mandelbrot=s=1280x720:r=30', '-t', '3',
@@ -3007,7 +3007,7 @@ def teste_completo(manter=False, estilo='amarelo'):
               'cartoes': [{'t': 3.6, 'digitado': ['Tudo certo', 'por aqui.']}]}
     jsave(P / '_trabalho' / 'edicao.json', [dict({'key': 'teste', 'nome': '01 - Teste de instalação', 'pasta': 'REELS'}, **ed)])
     passo('previa', ['previa', '-p', str(P)], 'prévia ok')
-    saida = passo('finalizar', ['finalizar', '-p', str(P)], 'PRONTO')
+    saida = passo('finalizar', ['finalizar', '-p', str(P), '--carga', 'leve'], 'PRONTO')
     for l in saida.splitlines():
         if 'x1920' in l or 'checagem quadro a quadro' in l or 'render em' in l:
             print('       ' + l.strip())

@@ -1,8 +1,13 @@
 """base e finalizar não rodam sem --carga; leve = um por vez e prioridade baixa (pedido do dono em 14/12/2026)."""
+import contextlib
+import io
 import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
+
+import amarelo
 
 AMARELO = str(Path(__file__).resolve().parent / 'amarelo.py')
 CARREGAR = ('import sys, os, types, importlib.util as u; s=u.spec_from_file_location("am", %r); '
@@ -33,6 +38,15 @@ class Carga(unittest.TestCase):
         r = python('a=types.SimpleNamespace(carga="total", workers=5); m.aplicar_carga(a, "workers"); print(a.workers, os.nice(0))')
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.strip().splitlines()[-1], '5 0')
+
+    def test_o_autoteste_passa_carga_nos_passos_que_exigem(self):
+        feito = mock.Mock(returncode=0, stderr='', stdout='reaproveitada picks.json ok base ok prévia ok PRONTO')
+        with mock.patch.object(amarelo, 'run'), mock.patch.object(amarelo.subprocess, 'run', return_value=feito) as rodou, \
+                contextlib.redirect_stdout(io.StringIO()):
+            amarelo.teste_completo()
+        passos = {c.args[0][2]: c.args[0][3:] for c in rodou.call_args_list}
+        for cmd in ('base', 'finalizar'):
+            self.assertIn('--carga', passos[cmd], cmd)
 
 
 if __name__ == '__main__':
