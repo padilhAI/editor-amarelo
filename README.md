@@ -1,10 +1,12 @@
-# editor-amarelo
+<h1><img src="docs/banner.png" alt="editor-amarelo: raw talking-head video in, finished 9:16 reels out. A Claude Code agent that picks the cuts, reframes, animates captions and checks every frame."></h1>
 
 A Claude Code agent and the command-line tool it drives to turn a raw talking-head video (2 minutes or 40) into finished 9:16 reels with animated captions, then check every frame before delivery.
 
 Code, messages and the manual are in Portuguese; this page is the English summary.
 
 ## How it works
+
+![Flow: raw video, transcribe, pick the cuts, reframe and render, check, finished reel. A cut that fails the check goes back to the agent, which fixes the edit and renders again.](docs/how-it-works.png)
 
 1. **Transcribe** the video (Deepgram) and write a timed text the agent reads.
 2. **Pick the cuts.** The agent reads the transcript and writes `cortes.json`: which passages make a reel, with stutters and silences removed. The tool warns when a cut ends mid-sentence or when the camera lost focus in a chosen passage (sharpness of the face in the source, against the cut's own median).
