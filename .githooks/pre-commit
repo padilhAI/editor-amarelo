@@ -1,0 +1,4 @@
+#!/bin/sh
+# Avisa, sem barrar, sobre comentários com cara de remendo no que vai ser commitado.
+# Ativar uma vez por clone: git config core.hooksPath .githooks
+python3 "$(git rev-parse --show-toplevel)/avisar_remendos.py" || true
