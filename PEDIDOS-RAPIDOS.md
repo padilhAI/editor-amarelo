@@ -23,6 +23,11 @@ amarelo revisar -p "<projeto>"
 ```
 Abre os cortes no navegador. Viu algo? `N`, escreve (ou dita com Fn Fn) e `Enter`: o tempo e o quadro vão junto. No fim, mande ao agente: `atende o PEDIDO.md da revisão de <projeto>.`
 
+Para ver o que se repete em todos os projetos antes de corrigir:
+```
+amarelo fila
+```
+
 ## Correções (as mais comuns)
 | Quero | Pedido |
 |---|---|

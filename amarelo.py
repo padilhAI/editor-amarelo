@@ -2496,8 +2496,78 @@ def faixa_bytes(cabecalho, tamanho):
     return ini, min(fim, tamanho - 1)
 
 
-def pedido_revisao(notas, cortes):
-    """Notas da revisão → pedido de correção no formato dos PEDIDOS-RAPIDOS (curto e com a prova pedida no fim)."""
+ASSUNTOS = [   # assunto da nota → padrão no texto sem acento e sem o que está entre aspas (fala citada)
+    ('começo do corte', r'comec\w+|abre|abertura|gancho|inicio'),
+    ('fim do corte', r'termina\w*|fim|final|fecha a frase|payoff'),
+    ('pausa e silêncio', r'pausas?|silencios?|respiros?|gaguej\w+'),
+    ('destaque', r'destaques?|palavra grande'),
+    ('legenda e texto', r'legendas?|titulos?|fontes?|acentos?|ilegivel|letras?'),
+    ('enquadramento e zoom', r'zoom|enquadr\w+|close|rosto|cabeca'),
+    ('áudio', r'audio|som|trilha|volume|musica|voz|whoosh|ducking'),
+    ('imagem de apoio', r'b-?roll|imagem|imagens|fotos?|cartao|cartoes'),
+    ('cor', r'cor|cores|lut|escur[oa]|clar[oa]'),
+    ('ritmo e duração', r'ritmo|lent[oa]|rapid[oa]|curto|longo|encurt\w+|estic\w+'),
+]
+
+
+def assuntos_da_nota(texto):
+    """Assuntos citados na nota, por palavra. É só uma pista: quem decide se a causa é a mesma é quem lê."""
+    x = unicodedata.normalize('NFD', re.sub(r'"[^"]*"|“[^”]*”', ' ', str(texto)).lower()).encode('ascii', 'ignore').decode()
+    return [nome for nome, padrao in ASSUNTOS if re.search(r'\b(?:%s)\b' % padrao, x)]
+
+
+def fila_revisao():
+    return Path(os.environ.get('AMARELO_FILA_REVISAO') or CFG.get('fila_revisao') or (CASA / 'fila-revisao.json')).expanduser()
+
+
+def ler_fila():
+    arq = fila_revisao()
+    return jload(arq) if arq.is_file() else []
+
+
+def gravar_fila(itens):
+    arq = fila_revisao()
+    arq.parent.mkdir(parents=True, exist_ok=True)
+    tmp = arq.with_name(arq.name + '.tmp')
+    jsave(tmp, itens)
+    os.replace(tmp, arq)
+
+
+def atualizar_fila(projeto, notas, titulos, atendidas=()):
+    """Espelha as notas abertas de um projeto na fila geral. Nota que saiu do projeto fica como atendida se o id está em
+    `atendidas`; senão foi apagada (engano) e sai da fila."""
+    abertas = {n['id']: n for n in notas}
+    fila = []
+    for i in ler_fila():
+        if i['projeto'] == projeto and not i.get('atendida_em') and i['id'] not in abertas:
+            if i['id'] not in atendidas:
+                continue
+            i['atendida_em'] = datetime.datetime.now().isoformat(timespec='seconds')
+        fila.append(i)
+    tem = {i['id'] for i in fila}
+    fila += [{'id': n['id'], 'projeto': projeto, 'corte': n['key'], 'titulo': titulos.get(n['key'], n['key']), 't': n['t'],
+              'texto': n['texto'], 'quando': n.get('quando', '')} for n in notas if n['id'] not in tem]
+    gravar_fila(fila)
+
+
+def codigo_nota(nid):
+    return nid.rsplit('-', 1)[-1]
+
+
+def cortes_por_assunto(itens):
+    """{assunto: [(projeto, corte), ...]} sem repetir corte, na ordem dos ASSUNTOS."""
+    por = {}
+    for i in itens:
+        for s in assuntos_da_nota(i['texto']):
+            c = (i.get('projeto', ''), i['corte'])
+            if c not in por.setdefault(s, []):
+                por[s].append(c)
+    return {nome: por[nome] for nome, _ in ASSUNTOS if nome in por}
+
+
+def pedido_revisao(notas, cortes, antes=()):
+    """Notas da revisão → pedido de correção no formato dos PEDIDOS-RAPIDOS (curto e com a prova pedida no fim).
+    `antes` são as notas já atendidas da fila: assunto que se repete vem no topo."""
     ordem = [c['key'] for c in cortes]
     titulos = {c['key']: c['title'] for c in cortes}
     por = {}
@@ -2506,13 +2576,26 @@ def pedido_revisao(notas, cortes):
             por.setdefault(n['key'], []).append(n)
     if not por:
         return ''
-    linhas = ['correções da revisão:']
-    for k in sorted(por, key=lambda k: ordem.index(k) if k in ordem else len(ordem)):
+    keys = sorted(por, key=lambda k: ordem.index(k) if k in ordem else len(ordem))
+    agora = cortes_por_assunto([{'corte': k, 'texto': n['texto']} for k in keys for n in por[k]])
+    ja = cortes_por_assunto(antes)
+    repetidos = ['- %s: %s%s' % (s, ', '.join(c for _, c in cs), '; já corrigido antes em %d corte%s' % (len(ja[s]), 's' * (len(ja[s]) > 1)) if s in ja else '')
+                 for s, cs in agora.items() if len(cs) > 1 or s in ja]
+    linhas = []
+    if repetidos:
+        linhas += ['assunto que se repete (em outro corte ou em revisão anterior). antes de corrigir um por um, veja se a causa é uma só e me propõe um conserto único:']
+        linhas += repetidos + ['']
+    linhas.append('correções da revisão:')
+    for k in keys:
         linhas.append('%s ("%s"):' % (k, titulos.get(k, k)))
         for n in sorted(por[k], key=lambda n: n['t']):
             q = ' (quadro: %s)' % n['quadro'] if n.get('quadro') else ''
-            linhas.append('- aos %s: %s%s' % (tempo_nota(n['t']), ' '.join(n['texto'].split()), q))
-    linhas += ['', 'me mostra o quadro antes e depois de cada mudança.']
+            cod = ' [%s]' % codigo_nota(n['id']) if n.get('id') else ''
+            linhas.append('- aos %s: %s%s%s' % (tempo_nota(n['t']), ' '.join(n['texto'].split()), q, cod))
+    linhas.append('')
+    if any(n.get('id') for ns in por.values() for n in ns):
+        linhas.append('nota atendida sai da lista com: amarelo fila --atendida <código entre colchetes>')
+    linhas += ['me mostra o quadro antes e depois de cada mudança.']
     return '\n'.join(linhas)
 
 
@@ -2535,7 +2618,8 @@ kbd{background:#333;border-radius:4px;padding:1px 5px}
 .nota{padding:8px 0;border-bottom:1px solid #222;display:flex;gap:8px}
 .nota img{width:54px;border-radius:4px;cursor:pointer}
 .nota b{color:#ffd400;cursor:pointer}
-.nota button{margin-left:auto;background:none;border:0;color:#888;cursor:pointer}
+.botoes{margin-left:auto;display:flex;flex-direction:column;align-items:flex-end}
+.nota button{background:none;border:0;color:#888;cursor:pointer}
 #rodape{padding:12px;border-top:1px solid #333}
 #rodape button{width:100%;padding:10px;background:#ffd400;border:0;border-radius:6px;font-weight:600;cursor:pointer}
 </style></head><body>
@@ -2564,8 +2648,10 @@ function mostrar(){const n=document.getElementById('notas');n.innerHTML='';
   if(x.quadro){const i=document.createElement('img');i.src='/quadro/'+encodeURIComponent(x.quadro);i.onclick=()=>{v.currentTime=x.t};d.appendChild(i);}
   const s=document.createElement('div');const b=document.createElement('b');b.textContent=fmt(x.t);b.onclick=()=>{v.currentTime=x.t;v.pause()};
   s.appendChild(b);s.appendChild(document.createTextNode(' '+x.texto));d.appendChild(s);
-  const del=document.createElement('button');del.textContent='apagar';del.onclick=async()=>{await fetch('/apagar',{method:'POST',body:JSON.stringify({id:x.id})});notas=await (await fetch('/notas')).json();mostrar();};
-  d.appendChild(del);n.appendChild(d);});}
+  const bs=document.createElement('div');bs.className='botoes';
+  [['atendida','já corrigida: sai do pedido e fica no histórico'],['apagar','engano: some da lista e do histórico']].forEach(([r,dica])=>{const b=document.createElement('button');b.textContent=r;b.title=dica;
+   b.onclick=async()=>{await fetch('/'+r,{method:'POST',body:JSON.stringify({id:x.id})});notas=await (await fetch('/notas')).json();mostrar();};bs.appendChild(b);});
+  d.appendChild(bs);n.appendChild(d);});}
 function quadro(){if(v.readyState<2)return null;try{const c=document.createElement('canvas');c.width=270;c.height=Math.round(270*v.videoHeight/v.videoWidth)||480;
  c.getContext('2d').drawImage(v,0,0,c.width,c.height);return c.toDataURL('image/jpeg',0.8);}catch(e){return null}}
 function abrirNota(){v.pause();tNota=v.currentTime;caixa.style.display='block';document.getElementById('ponto').textContent=atual+' aos '+fmt(tNota);texto.value='';texto.focus();}
@@ -2582,9 +2668,30 @@ carregar();
 </script></body></html>'''
 
 
-def servidor_revisao(pasta, cortes, porta=0):
+def atendidas_da_fila():
+    try:
+        return [i for i in ler_fila() if i.get('atendida_em')]
+    except (OSError, ValueError):
+        return []
+
+
+def gravar_notas(pasta, notas, cortes, projeto=None, atendidas=()):
+    """Grava notas.json e PEDIDO.md do projeto e espelha na fila geral. Problema na fila não perde a nota."""
+    pasta = Path(pasta)
+    jsave(pasta / 'notas.json', notas)
+    if projeto:
+        try:
+            atualizar_fila(projeto, notas, {c['key']: c['title'] for c in cortes}, atendidas)
+        except (OSError, ValueError) as e:
+            print('AVISO: a nota ficou no projeto, mas não entrou na fila (%s): %s' % (fila_revisao(), e), flush=True)
+    p = pedido_revisao(notas, cortes, atendidas_da_fila() if projeto else ())
+    (pasta / 'PEDIDO.md').write_text((p + '\n') if p else '', encoding='utf-8')
+
+
+def servidor_revisao(pasta, cortes, porta=0, projeto=None):
     """Servidor só deste computador (127.0.0.1) para revisar os finais: toca o vídeo e guarda as notas com o tempo e o
-    quadro em <pasta>/notas.json, <pasta>/quadros/ e <pasta>/PEDIDO.md. Devolve o servidor sem iniciar o laço."""
+    quadro em <pasta>/notas.json, <pasta>/quadros/ e <pasta>/PEDIDO.md. Com `projeto`, também na
+    fila geral. Devolve o servidor sem iniciar o laço."""
     import base64
     import http.server
     import threading
@@ -2596,11 +2703,6 @@ def servidor_revisao(pasta, cortes, porta=0):
 
     def ler():
         return jload(arq) if arq.is_file() else []
-
-    def gravar(notas):
-        jsave(arq, notas)
-        p = pedido_revisao(notas, cortes)
-        (pasta / 'PEDIDO.md').write_text((p + '\n') if p else '', encoding='utf-8')
 
     class H(http.server.BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -2654,7 +2756,7 @@ def servidor_revisao(pasta, cortes, porta=0):
             if caminho == '/notas':
                 return self.responder(json.dumps(ler(), ensure_ascii=False))
             if caminho == '/pedido':
-                return self.responder(pedido_revisao(ler(), cortes), 'text/plain; charset=utf-8')
+                return self.responder(pedido_revisao(ler(), cortes, atendidas_da_fila() if projeto else ()), 'text/plain; charset=utf-8')
             if caminho.startswith('/video/') and caminho[7:] in por_key:
                 return self.arquivo(Path(por_key[caminho[7:]]['out']), 'video/mp4')
             if caminho.startswith('/quadro/'):
@@ -2668,6 +2770,7 @@ def servidor_revisao(pasta, cortes, porta=0):
                 d = json.loads(self.rfile.read(int(self.headers.get('Content-Length') or 0)) or b'{}')
             except ValueError:
                 return self.responder('{"erro": "json"}', codigo=400)
+            atendidas = ()
             with trava:
                 notas = ler()
                 if self.path == '/nota':
@@ -2683,11 +2786,12 @@ def servidor_revisao(pasta, cortes, porta=0):
                         (pasta / 'quadros' / nome).write_bytes(base64.b64decode(img.split(',', 1)[1]))
                         nota['quadro'] = 'quadros/' + nome
                     notas.append(nota)
-                elif self.path == '/apagar':
+                elif self.path in ('/apagar', '/atendida'):
+                    atendidas = (d.get('id'),) if self.path == '/atendida' else ()
                     notas = [n for n in notas if n.get('id') != d.get('id')]
                 else:
                     return self.responder('{}', codigo=404)
-                gravar(notas)
+                gravar_notas(pasta, notas, cortes, projeto, atendidas)
             self.responder(json.dumps({'ok': True}))
 
     return http.server.ThreadingHTTPServer(('127.0.0.1', porta), H)
@@ -2708,7 +2812,7 @@ def cmd_revisar(a):
         die('nenhum corte com final para revisar; rode o finalizar antes.')
     pasta = pr.T / 'revisao'
     try:
-        srv = servidor_revisao(pasta, cortes, a.porta)
+        srv = servidor_revisao(pasta, cortes, a.porta, projeto=str(pr.P))
     except OSError as e:
         die('não deu para abrir a porta %d (%s); deixe sem --porta para usar uma livre.' % (a.porta, e.strerror))
     url = 'http://127.0.0.1:%d/' % srv.server_address[1]
@@ -2725,6 +2829,54 @@ def cmd_revisar(a):
         srv.server_close()
     p = (pasta / 'PEDIDO.md').read_text(encoding='utf-8').strip() if (pasta / 'PEDIDO.md').is_file() else ''
     print('\n' + (p + '\n\npedido em %s' % (pasta / 'PEDIDO.md') if p else 'nenhuma nota.'))
+
+
+def cmd_fila(a):
+    try:
+        fila = ler_fila()
+    except ValueError as e:
+        die('a fila não abriu (%s): %s' % (fila_revisao(), e))
+    if a.atendida:
+        for cod in a.atendida:
+            achou = [i for i in fila if not i.get('atendida_em') and cod in (i['id'], codigo_nota(i['id']))]
+            if len(achou) != 1:
+                die('código %s: %s.' % (cod, 'nenhuma nota aberta' if not achou else 'mais de uma nota; use o id inteiro: ' + ', '.join(i['id'] for i in achou)))
+            i = achou[0]
+            pasta = Path(i['projeto']) / '_trabalho' / 'revisao'
+            if (pasta / 'notas.json').is_file():
+                notas = [n for n in jload(pasta / 'notas.json') if n['id'] != i['id']]
+                titulos = {x['corte']: x['titulo'] for x in fila if x['projeto'] == i['projeto']}
+                gravar_notas(pasta, notas, [{'key': k, 'title': t} for k, t in titulos.items()], i['projeto'], (i['id'],))
+            else:   # projeto apagado ou disco desligado: só a fila muda
+                i['atendida_em'] = datetime.datetime.now().isoformat(timespec='seconds')
+                gravar_fila(fila)
+                print('AVISO: não achei as notas em %s; mudou só a fila. Se for um disco desligado, o PEDIDO.md de lá ainda traz esta nota.' % pasta)
+            fila = ler_fila()
+            print('atendida: %s aos %s: %s' % (i['corte'], tempo_nota(i['t']), i['texto']))
+        return
+    proj = str(Path(a.projeto).expanduser().resolve()) if a.projeto else None
+    abertas = [i for i in fila if not i.get('atendida_em') and (not proj or str(Path(i['projeto']).resolve()) == proj)]
+    if not abertas:
+        print('FILA: nenhuma nota aberta.')
+        return
+
+    def mostrar(itens):
+        for i in itens:
+            print('  [%s] %s aos %s: %s  (%s)' % (codigo_nota(i['id']), i['corte'], tempo_nota(i['t']), ' '.join(i['texto'].split()), Path(i['projeto']).name))
+
+    ja = cortes_por_assunto([i for i in fila if i.get('atendida_em')])
+    grupos = {s: cs for s, cs in cortes_por_assunto(abertas).items() if len(cs) > 1 or s in ja}
+    cortes = len({(i['projeto'], i['corte']) for i in abertas})
+    print('FILA: %d nota%s aberta%s em %d corte%s' % (len(abertas), 's' * (len(abertas) > 1), 's' * (len(abertas) > 1), cortes, 's' * (cortes > 1)))
+    if grupos:
+        print('\nASSUNTO QUE SE REPETE, em outro corte ou em revisão anterior (agrupado por palavra; confira se a causa é uma só antes de corrigir)')
+    for s, cs in grupos.items():
+        print('%s: %d corte%s agora%s' % (s, len(cs), 's' * (len(cs) > 1), ', %d já corrigido%s antes' % (len(ja[s]), 's' * (len(ja[s]) > 1)) if s in ja else ''))
+        mostrar([i for i in abertas if s in assuntos_da_nota(i['texto'])])
+    resto = [i for i in abertas if not set(assuntos_da_nota(i['texto'])) & set(grupos)]
+    if resto:
+        print('\nSEM REPETIÇÃO')
+        mostrar(resto)
 
 
 def cmd_estado(a):
@@ -3051,7 +3203,7 @@ def main():
     def novo(nome, fn, ajuda):
         p = sub.add_parser(nome, help=ajuda)
         p.set_defaults(fn=fn)
-        if nome not in ('iniciar', 'configurar', 'diagnostico', 'onde', 'parada'):
+        if nome not in ('iniciar', 'configurar', 'diagnostico', 'onde', 'parada', 'fila'):
             p.add_argument('-p', '--projeto', required=True)
         return p
 
@@ -3099,6 +3251,9 @@ def main():
     p.add_argument('keys', nargs='*')
     p.add_argument('--porta', type=int, default=0, help='porta local (padrão: uma livre)')
     p.add_argument('--sem-abrir', action='store_true', help='não abre o navegador sozinho')
+    p = novo('fila', cmd_fila, 'notas abertas do revisar em todos os projetos, juntas por assunto')
+    p.add_argument('-p', '--projeto', help='só as notas deste projeto')
+    p.add_argument('--atendida', nargs='+', metavar='CODIGO', help='tira a nota do pedido e guarda no histórico')
     p = novo('folha', cmd_folha, 'folha de contato sob medida (mais quadros, trecho ou recorte ampliado)')
     p.add_argument('keys', nargs='*')
     p.add_argument('--de', choices=['base', 'final'], default='base')
