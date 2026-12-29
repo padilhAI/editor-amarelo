@@ -41,9 +41,17 @@ class FechaFrase(unittest.TestCase):
         self.assertFalse(fecha_frase('feito,', fala('precisava ser feito, Por isso'), 2))
         self.assertFalse(fecha_frase('com', fala('trabalho com IA de verdade', pausa_depois=1), 1))
 
+    def test_pausa_de_0_4_s_ja_marca_frase_nova_e_de_0_2_s_nao(self):
+        self.assertTrue(fecha_frase('feito,', fala('precisava ser feito, Por isso', pausa_depois=2, pausa=0.4), 2))
+        self.assertFalse(fecha_frase('feito,', fala('precisava ser feito, Por isso', pausa_depois=2, pausa=0.2), 2))
+
+    def test_maiuscula_de_uma_letra_so_tambem_abre_frase(self):
+        self.assertTrue(fecha_frase('feito,', fala('precisava ser feito, A gente sabe', pausa_depois=2), 2))
+
     def test_fim_da_fonte(self):
         W = fala('e acabou a gravação')
         self.assertTrue(fecha_frase('gravação', W, 3))
+        self.assertFalse(fecha_frase('a', W, 2))
 
 
 if __name__ == '__main__':

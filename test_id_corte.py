@@ -46,12 +46,20 @@ class IdDoCorte(unittest.TestCase):
         pj = json.loads((self.P / '_trabalho' / 'projeto.json').read_text(encoding='utf-8'))
         self.assertEqual(pj['fontes']['c0843']['id'], '261209-c0843')
 
+    def test_projeto_antigo_com_o_arquivo_le_a_data_de_gravacao_dele(self):
+        Path(self.pr.pj['fontes']['c0843']['source']).write_bytes(b'')
+        with mock.patch.object(amarelo, 'probe', return_value=({'gravado': '2026-11-30'}, 2)):
+            self.assertEqual(self.pr.id_bruto('c0843'), '261130-c0843')
+
     def test_registro_tem_tempos_no_bruto_e_como_abre(self):
         amarelo.registrar_corte(self.pr, 's1-padroes', '/x/01 - Mapeie.mp4', True, 11.3)
         [l] = self.ler()
         self.assertEqual((l['id'], l['bruto_id'], l['inicio_no_bruto'], l['fim_no_bruto'], l['ok']),
                          ('261201-c0842-s1-padroes', '261201-c0842', '9.90', '25.68', 'sim'))
         self.assertEqual(l['abre_com'], 'Mapeie os padrões de quem tem resultado hoje')
+
+    def test_registrar_devolve_o_arquivo_do_registro(self):
+        self.assertEqual(amarelo.registrar_corte(self.pr, 's1-padroes', '/x/a.mp4', True, 11.3), self.reg)
 
     def test_renderizar_de_novo_atualiza_sem_perder_o_que_foi_preenchido_a_mao(self):
         amarelo.registrar_corte(self.pr, 's1-padroes', '/x/a.mp4', False, 11.3)

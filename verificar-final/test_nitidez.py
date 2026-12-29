@@ -70,6 +70,77 @@ class Julgamento(unittest.TestCase):
         self.assertEqual(r['regiao'], 'centro')
         self.assertEqual(r['desfoques'][0]['fonte'], [[4.0, 5.0]])
 
+    def test_desfoque_comeca_onde_a_nitidez_cai_abaixo_da_metade(self):
+        am = amostras(0, 10, borrado=[(4.0, 5.0)])
+        for k in range(30, 40):   # de 3 a 4 s a nitidez já está em 40% da mediana
+            am[k] = [40.0, 120.0]
+        self.assertEqual(nt.julgar([(0, 10)], am)['desfoques'][0]['fonte'], [[3.0, 5.0]])
+
+    def test_queda_a_30_por_cento_da_mediana_ja_e_desfoque(self):
+        self.assertEqual(len(nt.julgar([(0, 10)], amostras(0, 10, borrado=[(3.0, 6.0)], valor=30.0))['desfoques']), 1)
+
+    def test_desfoque_de_0_3_s_ja_conta(self):
+        self.assertEqual(nt.julgar([(0, 10)], amostras(0, 10, borrado=[(3.0, 3.3)]))['desfoques'][0]['fonte'], [[3.0, 3.3]])
+
+    def test_borda_pede_2_s_alem_do_trecho(self):
+        r = nt.julgar([(0, 5), (8.12, 9.75)], {**amostras(0, 5), **amostras(8.2, 9.7, borrado=[(8.0, 9.4)])})
+        self.assertEqual(sorted(r['bordas']), list(range(62, 82)))
+        r = nt.julgar([(0, 5)], amostras(0, 5, borrado=[(4.0, 5.1)]))
+        self.assertEqual(sorted(r['bordas']), list(range(51, 71)))
+
+    def test_mede_no_rosto_com_metade_das_amostras_com_rosto_ou_mais(self):
+        for sem_rosto, regiao in ((5, 'rosto'), (6, 'centro')):
+            am = amostras(0, 0.9)
+            for k in range(sem_rosto):
+                am[k][0] = None
+            self.assertEqual(nt.julgar([(0, 0.9)], am)['regiao'], regiao, sem_rosto)
+
+    def test_poucas_amostras_ou_imagem_sem_detalhe_nao_dao_veredito(self):
+        self.assertEqual(nt.julgar([(0, 0.1)], amostras(0, 0.1)), {'regiao': 'rosto', 'amostras': 2, 'desfoques': [], 'bordas': []})
+        self.assertEqual(nt.julgar([(0, 10)], amostras(0, 10, nitida=0.0, valor=0.0))['desfoques'], [])
+
+    def test_a_medida_e_relativa_a_mediana_do_corte(self):
+        r = nt.julgar([(0, 10)], amostras(0, 10, nitida=0.8, borrado=[(4.0, 5.0)], valor=0.08))
+        self.assertEqual(r['desfoques'][0]['fonte'], [[4.0, 5.0]])
+
+    def test_nitidez_de_cada_quadro_e_a_mediana_dele_com_os_dois_vizinhos(self):
+        am = amostras(0, 10)
+        for k in (30, 31, 33):   # o quadro nítido solto em 3,2 s não interrompe o desfoque
+            am[k] = [10.0, 30.0]
+        self.assertEqual(nt.julgar([(0, 10)], am)['desfoques'][0]['fonte'], [[3.0, 3.3]])
+        self.assertEqual(nt.julgar([(0, 10)], amostras(0, 10, borrado=[(0.1, 0.4)]))['desfoques'][0]['fonte'], [[0.1, 0.4]])
+
+    def test_mediana_do_corte_com_numero_par_e_impar_de_amostras(self):
+        for n, razao in ((20, 0.26), (21, 0.25)):
+            am = {k: [50.0 if k in (6, 7, 8) else 100.0 + 10 * k, 300.0] for k in range(n)}
+            self.assertEqual(nt.julgar([(0, (n - 1) / 10)], am)['desfoques'][0]['razao'], razao, n)
+
+    def test_desfoque_na_ponta_do_corte_nao_passa_do_que_foi_medido(self):
+        r = nt.julgar([(1, 6)], amostras(1, 6, borrado=[(1.0, 2.0)]))
+        d = r['desfoques'][0]
+        self.assertEqual((d['corte'], d['fonte'], d['toda']), ([0.0, 1.0], [[1, 2.0]], [[1, 2.0]]))
+        self.assertEqual(r['bordas'], list(range(0, 10)))   # a medida além da borda não vai antes do zero da gravação
+        d = nt.julgar([(1, 6)], amostras(1, 6, borrado=[(5.0, 6.1)]))['desfoques'][0]
+        self.assertEqual((d['corte'], d['fonte'], d['toda']), ([4.0, 5.0], [[5.0, 6]], [[5.0, 6.1]]))
+        d = nt.julgar([(1, 6)], amostras(1, 8, borrado=[(5.0, 6.6)]))['desfoques'][0]   # medido além do trecho: vai até 6,6 s
+        self.assertEqual((d['fonte'], d['toda']), ([[5.0, 6]], [[5.0, 6.6]]))
+
+    def test_desfoque_que_acaba_antes_do_fim_do_trecho_para_no_quadro_seguinte(self):
+        d = nt.julgar([(0, 4.56)], amostras(0, 4.5, borrado=[(4.0, 4.45)]))['desfoques'][0]
+        self.assertEqual(d['fonte'], [[4.0, 4.5]])
+
+    def test_amostras_do_trecho_e_faixas_seguidas_a_medir(self):
+        self.assertEqual(list(nt.grade(0.3, 0.7)), [3, 4, 5, 6, 7])
+        self.assertEqual(list(nt.grade(8.12, 8.5)), [82, 83, 84, 85])
+        self.assertEqual(nt.faixas([10, 3, 4, 9, 11, 4]), [(3, 4), (9, 11)])
+
+    def test_desfoque_que_atravessa_a_emenda_e_um_aviso_so_com_os_dois_pedacos(self):
+        tr = [(0, 4.56), (8.12, 10)]
+        [d] = nt.julgar(tr, {**amostras(0, 4.5, borrado=[(4.0, 4.6)]), **amostras(8.2, 10, borrado=[(8.0, 8.5)])})['desfoques']
+        self.assertEqual((d['corte'], d['fonte'], d['toda']), ([4.0, 4.94], [[4.0, 4.56], [8.12, 8.5]], [[4.0, 4.6], [8.12, 8.5]]))
+        [d] = nt.julgar(tr, {**amostras(0, 4.5), **amostras(8.2, 10, borrado=[(8.0, 8.5)])})['desfoques']
+        self.assertEqual((d['corte'], d['fonte'], d['toda']), ([4.56, 4.94], [[8.12, 8.5]], [[8.12, 8.5]]))
+
 
 @unittest.skipIf(nt is None or not shutil.which('ffmpeg'), 'sem numpy ou ffmpeg')
 class NoVideo(unittest.TestCase):

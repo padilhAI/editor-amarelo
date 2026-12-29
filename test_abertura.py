@@ -51,6 +51,30 @@ class Abertura(unittest.TestCase):
         self.assertAlmostEqual(abertura(corte('Eu trabalho com IA de verdade. Fim', pausa_depois=2))[0], 1.8, places=2)
         self.assertAlmostEqual(abertura(corte('Eu falei com o Marcos ontem. Fim'))[0], 1.8, places=2)
 
+    def test_pausa_de_0_4_s_na_fonte_ja_fecha_e_de_0_2_s_nao(self):
+        for pausa, fecha_em in ((0.4, 0.9), (0.2, 2.1)):
+            ws = corte('Isso é rotina, Por isso eu anoto. Fim')
+            for w in ws[3:]:
+                w['src_start'] += pausa
+                w['src_end'] += pausa
+            self.assertAlmostEqual(abertura(ws)[0], fecha_em, places=2, msg=pausa)
+
+    def test_maiuscula_de_uma_letra_so_tambem_abre_frase(self):
+        self.assertAlmostEqual(abertura(corte('Isso é rotina, A gente anota tudo. Fim', pausa_depois=2))[0], 0.9, places=2)
+
+    def test_palavra_desdobrada_pela_correcao_nao_e_emenda(self):
+        ws = corte('Moro em São, Paulo desde pequeno. Fim')   # "São," e "Paulo" saíram da mesma palavra da fonte
+        for w in ws[3:]:
+            w['id'] -= 1
+        ws[3].update(src_start=ws[2]['src_start'], src_end=ws[2]['src_end'], id_fim=ws[2]['id'])
+        ws[2]['id_fim'] = ws[2]['id']
+        self.assertAlmostEqual(abertura(ws)[0], 1.8, places=2)
+
+    def test_palavra_seguinte_com_o_mesmo_comeco_nao_zera_o_fim_da_frase(self):
+        ws = corte('Chega. Agora vai')
+        ws[1]['start'] = ws[0]['start']
+        self.assertAlmostEqual(abertura(ws)[0], 0.3, places=2)
+
     def test_fim_esticado_da_palavra_nao_passa_do_comeco_da_seguinte(self):
         ws = corte('Um grão já pesa. Porque')
         ws[3]['end'] = 1.5   # a transcrição estica o fim; a palavra seguinte começa em 1,2 s
@@ -90,6 +114,11 @@ class Julgamento(unittest.TestCase):
         self.assertEqual(julgar_abertura(ws)[0], 'ok')
         ws[7]['end'] = ws[8]['start'] = 3.10
         self.assertEqual(julgar_abertura(ws)[0], 'aviso')
+
+    def test_folga_cobre_3_04_s(self):
+        ws = corte('Um grão que não brota já ensina muito. Porque')
+        ws[7]['end'] = ws[8]['start'] = 3.04
+        self.assertEqual(julgar_abertura(ws)[0], 'ok')
 
 
 class Bloqueio(unittest.TestCase):

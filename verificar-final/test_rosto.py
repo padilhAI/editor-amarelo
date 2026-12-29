@@ -35,6 +35,13 @@ def varios(quem, de, ate, nit=100.0):
     return [um(n / 4.0, quem, nit) for n in range(int(round(de * 4)), int(round(ate * 4)))]
 
 
+def parecidos(s, de, ate, nit=100.0):
+    """Como `varios`, com rostos que dão semelhança de mais ou menos `s` com o rosto de PRINCIPAL."""
+    e = numpy.zeros(8)
+    e[PRINCIPAL], e[OUTRA] = s, (1 - s * s) ** 0.5
+    return [{'t': n / 4.0, 'e': e, 'nit': nit} for n in range(int(round(de * 4)), int(round(ate * 4)))]
+
+
 @unittest.skipIf(SEM_NUMPY, SEM_NUMPY)
 class Julgar(unittest.TestCase):
     def test_mesma_pessoa_do_comeco_ao_fim_passa(self):
@@ -89,6 +96,46 @@ class Julgar(unittest.TestCase):
         self.assertEqual((borrado['problemas'], borrado['avisos']), ([], []))
         nitido = rosto.julgar(varios(OUTRA, 0, 1.25) + varios(PRINCIPAL, 1.25, 20))
         self.assertEqual(len(nitido['problemas']), 1)
+
+    def test_semelhanca_de_0_5_e_a_mesma_pessoa_e_de_0_3_e_outra(self):
+        de_lado = rosto.julgar(parecidos(0.55, 0, 1.25) + varios(PRINCIPAL, 1.25, 20))
+        self.assertEqual((de_lado['problemas'], de_lado['avisos']), ([], []))
+        outra = rosto.julgar(parecidos(0.33, 0, 1.25) + varios(PRINCIPAL, 1.25, 20))
+        self.assertEqual(len(outra['problemas']), 1)
+        self.assertIn('semelhança de 0.33 a 0.33', outra['problemas'][0])
+
+    def test_pessoa_parecida_que_aparece_bastante_nao_vira_a_principal(self):
+        r = rosto.julgar(parecidos(0.33, 0, 5) + varios(PRINCIPAL, 5, 20))
+        self.assertEqual(len(r['problemas']), 1, r)
+        self.assertEqual((r['medidas']['dominio'], r['medidas']['abertura_com_outro']), (0.75, 12))
+
+    def test_doze_rostos_ja_dao_veredito(self):
+        r = rosto.julgar(varios(OUTRA, 0, 1.0) + varios(PRINCIPAL, 1.0, 3.0))
+        self.assertEqual((r['medidas']['rostos'], r['medidas']['quadros_com_rosto']), (12, 12))
+        self.assertEqual(len(r['avisos']), 1)
+
+    def test_dominante_em_70_por_cento_dos_quadros_ja_serve_de_referencia(self):
+        r = rosto.julgar(varios(OUTRA, 0, 1.5) + varios(PRINCIPAL, 1.5, 5.0))
+        self.assertEqual(r['medidas']['dominio'], 0.7)
+        self.assertEqual((len(r['problemas']), r['avisos']), (1, []))
+
+    def test_folga_de_0_1_s_em_volta_do_broll(self):
+        rostos = varios(OUTRA, 0, 3) + varios(PRINCIPAL, 3, 20)
+        dentro = rosto.julgar(rostos, ignorar=((1.08, 2.68),))   # com a folga, de 1,0 a 2,75 s
+        self.assertEqual(dentro['medidas']['abertura_com_rosto'], 4)
+        fora = rosto.julgar(rostos, ignorar=((1.15, 2.6),))      # 1,0 e 2,75 s ficam a mais de 0,1 s
+        self.assertEqual(fora['medidas']['abertura_com_rosto'], 6)
+
+    def test_abertura_toda_coberta_por_broll_nao_tem_o_que_julgar(self):
+        r = rosto.julgar(varios(OUTRA, 0, 3) + varios(PRINCIPAL, 3, 20), ignorar=((0.0, 3.0),))
+        self.assertEqual((r['problemas'], r['avisos']), ([], []))
+        self.assertEqual((r['medidas']['abertura_com_rosto'], r['medidas']['abertura_semelhanca_min']), (0, None))
+
+    def test_rosto_com_15_por_cento_da_nitidez_mediana_ja_conta(self):
+        meio_borrado = rosto.julgar(varios(OUTRA, 0, 1.25, nit=20.0) + varios(PRINCIPAL, 1.25, 20))
+        self.assertEqual(len(meio_borrado['problemas']), 1)
+        borrado = rosto.julgar(varios(OUTRA, 0, 1.25, nit=10.0) + varios(PRINCIPAL, 1.25, 20))
+        self.assertEqual((borrado['problemas'], borrado['avisos']), ([], []))
 
 
 class LinhaDeComando(unittest.TestCase):

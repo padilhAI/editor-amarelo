@@ -78,6 +78,53 @@ class Comparar(unittest.TestCase):
             self.assertEqual(len(r['avisos']), 1, ouvido)
             self.assertIn('não entendeu o áudio', r['avisos'][0])
 
+    def test_sobra_a_ate_0_35_s_da_emenda_reprova_e_mais_longe_nao(self):
+        ouvido = falas('a feira abre cedo mas depois a praça enche de gente')   # "cedo." acaba e "Depois" começa em 1,2 s
+        self.assertIn('emenda em 1.5 s', escuta.comparar(LEGENDA, ouvido, emendas=(1.5,))['problemas'][0])
+        self.assertIn('emenda em 0.9 s', escuta.comparar(LEGENDA, ouvido, emendas=(0.9,))['problemas'][0])
+        for longe in (1.8, 0.6):
+            self.assertEqual(escuta.comparar(LEGENDA, ouvido, emendas=(longe,))['problemas'], [], longe)
+
+    def test_sobra_logo_depois_da_primeira_palavra_nao_e_comeco_do_video(self):
+        r = escuta.comparar(LEGENDA, falas('a grande feira abre cedo depois a praça enche de gente'))
+        self.assertEqual((r['problemas'], r['avisos']), ([], []))
+
+    def test_sobra_no_comeco_diz_antes_de_qual_palavra(self):
+        r = escuta.comparar(LEGENDA, falas('que a feira abre cedo depois a praça enche de gente'))
+        self.assertIn('ouvi "que" antes de "A"', r['problemas'][0])
+
+    def test_sobra_ate_0_6_s_depois_da_ultima_palavra_e_colada_no_fim(self):
+        igual = falas('a feira abre cedo depois a praça enche de gente')   # a legenda acaba em 3,0 s
+        perto = escuta.comparar(LEGENDA, igual + [{'word': 'e', 'start': 3.5, 'end': 3.6}])
+        self.assertIn('fim do vídeo: ouvi "e" depois de "gente."', perto['problemas'][0])
+        longe = escuta.comparar(LEGENDA, igual + [{'word': 'e', 'start': 3.9, 'end': 4.0}])
+        self.assertEqual(longe['problemas'], [])
+        self.assertIn('0.9 s depois da última palavra', longe['avisos'][0])
+
+    def test_palavra_comida_no_comeco_e_no_fim_avisa(self):
+        r = escuta.comparar(LEGENDA, falas('feira abre cedo depois a praça enche de gente'))
+        self.assertEqual(r['problemas'], [])
+        self.assertIn('começo do vídeo: não ouvi "A"', r['avisos'][0])
+        r = escuta.comparar(LEGENDA, falas('a feira abre cedo depois a praça enche de'))
+        self.assertEqual(r['problemas'], [])
+        self.assertIn('fim do vídeo: não ouvi "gente."', r['avisos'][0])
+
+    def test_troca_palavra_por_palavra_na_emenda_e_divergencia_de_transcritor(self):
+        r = escuta.comparar(LEGENDA, falas('a feira abre sedo depois a praça enche de gente'), emendas=(1.2,))
+        self.assertEqual((r['problemas'], r['avisos']), ([], []))
+
+    def test_troca_com_palavra_a_mais_aceita_de_ouvido_passa(self):
+        ouvido = falas('a feira abre sedo e depois a praça enche de gente')
+        self.assertEqual(escuta.comparar(LEGENDA, ouvido, emendas=(1.2,), aceitas=['sedo', 'e'])['avisos'], [])
+
+    def test_igualdade_de_0_6_ja_vale_e_abaixo_disso_nao(self):
+        legenda = falas('A feira abre cedo hoje.')
+        vale = escuta.comparar(legenda, falas('a feira abre tarde amanhã'))   # 3 de 5 palavras
+        self.assertEqual((vale['igualdade'], vale['avisos']), (0.6, []))
+        fraca = escuta.comparar(LEGENDA, falas('a feira abre cedo e nunca mais ninguém viu nada'), emendas=(1.2,))   # 4 de 10
+        self.assertEqual(fraca['igualdade'], 0.4)
+        self.assertIn('não entendeu o áudio', fraca['avisos'][0])
+
     def test_emendas_da_linha_de_comando(self):
         self.assertEqual(escuta.numeros('3.2,7.85'), (3.2, 7.85))
 
