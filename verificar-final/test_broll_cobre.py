@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
@@ -50,6 +51,65 @@ class Barras(unittest.TestCase):
         q = imagem()
         q[:150] = np.linspace(210, 150, 150).astype(np.uint8)[:, None]
         self.assertEqual(bc.barras(q), [])
+
+    def test_faixa_conta_a_partir_de_2_por_cento_da_altura_ou_da_largura(self):
+        for lado, linhas, n in (('topo', lambda q: q, 10), ('base', lambda q: q[::-1], 10),
+                                ('esquerda', lambda q: q.T, 6), ('direita', lambda q: q.T[::-1], 6)):
+            q = imagem(); linhas(q)[:n] = 18
+            self.assertEqual(bc.barras(q), [lado])
+            q = imagem(); linhas(q)[:n - 1] = 18
+            self.assertEqual(bc.barras(q), [], lado)
+
+    def test_faixa_com_um_pouco_de_ruido_ainda_e_lisa(self):
+        q = imagem(); q[:20, ::2] = 15; q[:20, 1::2] = 21   # desvio-padrão 3 em cada linha
+        self.assertEqual(bc.barras(q), ['topo'])
+
+    def test_faixa_pode_mudar_de_tom_ate_4_niveis(self):
+        q = imagem(); q[:10] = 18; q[10:20] = 21
+        self.assertEqual(bc.barras(q), ['topo'])
+        q = imagem(); q[:10] = 18; q[10:20] = 24   # depois de 10 linhas o tom muda 6 níveis, sem degrau: não é barra
+        self.assertEqual(bc.barras(q), [])
+
+    def test_degrau_precisa_passar_de_12_niveis(self):
+        q = np.full((480, 270), 118, np.uint8); q[:12] = 100
+        self.assertEqual(bc.barras(q), ['topo'])
+        q = np.full((480, 270), 109, np.uint8); q[:12] = 100
+        self.assertEqual(bc.barras(q), [])
+
+    def test_degrau_precisa_mudar_40_por_cento_da_linha(self):
+        q = np.full((480, 270), 100, np.uint8); q[20:, :81] = 150   # depois da faixa, 30% de cada linha muda
+        self.assertEqual(bc.barras(q), [])
+        q = np.full((480, 270), 100, np.uint8); q[20:, :135] = 150   # 50%
+        self.assertEqual(bc.barras(q), ['topo'])
+
+    def test_faixa_lisa_com_mais_de_30_por_cento_da_altura_nao_e_barra(self):
+        q = imagem(); q[:170] = 18
+        self.assertEqual(bc.barras(q), [])
+
+
+@unittest.skipIf(bc is None, 'sem numpy neste Python (rode com o python_base do Editor Amarelo)')
+class Conferir(unittest.TestCase):
+    """Quais quadros a checagem olha e quantos precisam ter a faixa, com os quadros escritos à mão: não precisa de vídeo."""
+
+    def conferir(self, quadros, trecho=(0.0, 2.0, 'cheia')):
+        with mock.patch.object(bc, 'quadro', side_effect=quadros) as self.quadro:
+            return bc.conferir('v.mp4', [trecho])
+
+    def test_olha_tres_quadros_a_30_50_e_70_por_cento_do_trecho(self):
+        self.assertEqual(self.conferir([imagem()] * 3, (10.0, 20.0, 'cheia')), [])
+        self.assertEqual([c[0] for c in self.quadro.call_args_list], [('v.mp4', 13.0), ('v.mp4', 15.0), ('v.mp4', 17.0)])
+
+    def test_faixa_em_dois_dos_tres_quadros_reprova_e_em_um_so_nao(self):
+        tarja = imagem(); tarja[:60] = 18
+        self.assertIn('faixa lisa em topo (', self.conferir([tarja, imagem(), tarja])[0])
+        self.assertEqual(self.conferir([imagem(), tarja, imagem()]), [])
+
+    def test_tela_dividida_olha_so_a_metade_de_baixo(self):
+        q = imagem(); q[242:] = 235; q[300:420, 40:230] = imagem(2)[300:420, 40:230]   # caixa menor na metade de baixo
+        p = self.conferir([q] * 3, (0.0, 2.0, 'dividida'))
+        self.assertIn('não cobre a metade de baixo: faixa lisa em topo, base, esquerda, direita (', p[0])
+        self.assertEqual(self.conferir([q] * 3), ['B-roll 0.0–2.0 s não cobre a tela: faixa lisa em base (barra ou fundo aparecendo). '
+                                                  'Use foto ou vídeo sem borda; o motor recorta para preencher'])
 
 
 @unittest.skipIf(bc is None or not shutil.which('ffmpeg'), 'sem numpy ou ffmpeg')
